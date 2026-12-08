@@ -5,7 +5,7 @@
 
 Переменные окружения:
   BOT_TOKEN      — токен бота (обязательно)
-  ALLOWED_USERS  — Telegram ID менеджеров через запятую (без них доступа нет ни у кого)
+  ALLOWED_USERS  — необязательно: дополнительные Telegram ID через запятую (основной список — MANAGER_IDS)
   PROXY_URL      — опционально, прокси для запросов к сайтам
   PORT           — порт health-check сервера (Railway задаёт сам)
 """
@@ -47,8 +47,18 @@ TIRE_KEYBOARD = ReplyKeyboardMarkup([[CHANGE_SITE]], resize_keyboard=True)
 EXAMPLE_TIRE = "Зимняя шина MICHELIN Pilot Alpin 5 SUV 255/55R18 109V XL"
 
 
+# Менеджеры с доступом (Telegram ID). Первый — админ.
+# Дополнительные ID можно добавить без правки кода: переменная окружения ALLOWED_USERS.
+MANAGER_IDS = {
+    6401842735,  # админ
+    7492065202, 7120671397, 7859856603, 721843220, 7737627021,
+    7662530066, 8029297178, 5043367181, 7273727635, 8180858231,
+    8261905684, 7303853985, 8311096812, 993304667, 7783840143,
+}
+
+
 def load_allowed_users():
-    ids = set()
+    ids = set(MANAGER_IDS)
     for part in os.environ.get("ALLOWED_USERS", "").replace(";", ",").replace(" ", ",").split(","):
         part = part.strip()
         if part.isdigit():
@@ -306,10 +316,7 @@ def main():
     token = os.environ.get("BOT_TOKEN")
     if not token:
         raise SystemExit("Не задан BOT_TOKEN (переменная окружения).")
-    if not ALLOWED_USERS:
-        log.warning("ALLOWED_USERS пуст — доступа нет ни у кого (бот будет присылать ID для добавления).")
-    else:
-        log.info(f"Доступ: {len(ALLOWED_USERS)} пользователей")
+    log.info(f"Доступ: {len(ALLOWED_USERS)} пользователей")
     threading.Thread(target=run_web, daemon=True).start()
     app = build_app(token)
     log.info("✅ Бот запущен")

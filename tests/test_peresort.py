@@ -418,3 +418,56 @@ def test_next_slug_without_season_prefix():
 def test_label_hit_variants():
     assert tl.labels_from_text("Хіт продажів NOKIAN") == ["Хіт продажів"]
     assert tl.labels_from_text("Хит продаж GOFORM") == ["Хит продаж"]
+
+
+# ---------------------------------------------------------------- Run Flat — строго
+
+@pytest.mark.parametrize("text,rf", [
+    ("MICHELIN Latitude Alpin 2 (LA2) 255/55R18 109H Run Flat", True),
+    ("https://rezina.cc/michelin-latitude-alpin-2-la2-run-flat-255-55r18-109h", True),
+    ("Michelin Pilot Sport 4 ZP 225/45R18", True),
+    ("Continental ContiWinterContact TS830P SSR 225/45R18", True),
+    ("Goodyear Eagle F1 Asymmetric 3 ROF", True),
+    ("Bridgestone Blizzak LM001 RFT", True),
+    ("https://x/zimnyaya-shina-bridgestone-blizzak-lm001-rft-225-45r18", True),
+    ("Dunlop SP Winter Sport 4D DSST", True),
+    ("Hankook Winter i*cept evo3 HRS", True),
+    ("Goodyear UltraGrip Performance RunOnFlat", True),
+    ("MICHELIN Pilot Alpin 5 SUV 255/55R18 109V XL", False),
+    ("Nokian Tyres Snowproof 3P 255/55R18 109V XL", False),
+    ("https://rezina.cc/zimnyaya-shina-nokian-tyres-snowproof-3p-255-55r18-109v-xl", False),
+    ("Pirelli Scorpion Winter 2 255/55R18 109V XL", False),
+    ("ZPLUS Grip 255/55R18", False),
+])
+def test_run_flat_detection(text, rf):
+    assert tl.is_run_flat(text) is rf
+
+
+def test_runflat_never_offered_for_regular_and_vice_versa(fake_fetch):
+    """Скриншот: к Pilot Alpin 5 SUV (не RF) бот предложил LA2 Run Flat — так быть не должно."""
+    pages, _ = fake_fetch
+    catalog = next_catalog_html([
+        next_product("zimnyaya-shina-nokian-snowproof-3p-255-55r18", "Зимова шина Nokian Tyres Snowproof 3P",
+                     "255/55R18 109V XL", 7189, 20, label="Безкоштовна доставка"),
+        next_product("michelin-latitude-alpin-2-la2-255-55r19-109v", "Зимова шина MICHELIN Latitude Alpin 2 (LA2)",
+                     "255/55R18 109V XL N0", 8616, 4, label="Хіт продажу"),
+        next_product("michelin-latitude-alpin-2-la2-run-flat-255-55r18-109h",
+                     "Зимова шина MICHELIN Latitude Alpin 2 (LA2)", "255/55R18 109H Run Flat", 9250, 8,
+                     label="Хіт продажу"),
+        next_product("zimnyaya-shina-continental-ts870p-255-55r18", "Зимова шина CONTINENTAL WinterContact TS870P",
+                     "255/55R18 109V", 9421, 10),
+        next_product("zimnyaya-shina-bridgestone-lm001-rft-255-55r18", "Зимова шина BRIDGESTONE Blizzak LM001",
+                     "255/55R18 109H RFT", 9300, 10),
+    ])
+    pages["https://rezina.cc/shiny?"] = catalog
+    o = analogs.parse_ordered(ORDER)
+    assert not o.run_flat
+    res = analogs.find_analogs("rezina", o, "zimnyaya", 9200, 4, session=object())
+    assert res.picks and not any(analogs.is_run_flat_offer(p) for p in res.picks)
+    assert [p["model"] for p in res.picks] == ["Nokian Tyres Snowproof 3P", "MICHELIN Latitude Alpin 2 (LA2)",
+                                               "CONTINENTAL WinterContact TS870P"]
+
+    o_rf = analogs.parse_ordered("Зимняя шина MICHELIN Pilot Alpin 5 SUV 255/55R18 109H ZP")
+    assert o_rf.run_flat
+    res_rf = analogs.find_analogs("rezina", o_rf, "zimnyaya", 9200, 4, session=object())
+    assert res_rf.picks and all(analogs.is_run_flat_offer(p) for p in res_rf.picks)

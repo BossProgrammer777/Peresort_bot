@@ -81,9 +81,15 @@ def size_to_str(s):
     return f"{s[0]}/{s[1]}R{s[2]}"
 
 
+# Run Flat: общее название и обозначения производителей — ZP/ZPS (Michelin, Yokohama), SSR (Continental),
+# ROF/EMT (Goodyear), RFT (Bridgestone), DSST (Dunlop), HRS (Hankook), RSC (BMW), MOE (Mercedes), RF.
+_RUN_FLAT_RE = re.compile(r"run[\s_-]?(?:on[\s_-]?)?flat|(?<![a-z0-9])(?:rft|rof|zp|zps|ssr|dsst|emt|hrs|rsc|moe|rf)(?![a-z0-9])",
+                          re.I)
+
+
 def is_run_flat(text):
-    """Признак Run Flat в названии/ссылке (RunFlat, Run-Flat, RFT)."""
-    return bool(re.search(r"run[\s_-]?flat|\brft\b", text or "", re.I))
+    """Признак Run Flat в названии/ссылке (Run Flat, RunFlat, run-flat, RFT, ZP, SSR, ROF …)."""
+    return bool(_RUN_FLAT_RE.search(text or ""))
 
 
 def is_suv(text):

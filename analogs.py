@@ -118,11 +118,13 @@ def parse_qty(text):
 # Выбор аналогов
 # ---------------------------------------------------------------------------
 
+def is_run_flat_offer(o):
+    return tl.is_run_flat(f"{o.get('full', '')} {o.get('url', '')}")
+
+
 def _type_penalty(o, ordered):
-    """Run Flat к Run Flat важнее, чем SUV к SUV."""
-    text = f"{o.get('full', '')} {o.get('url', '')}"
-    return (int(tl.is_run_flat(text) != ordered.run_flat) * 2
-            + int(tl.is_suv(o.get("full", "")) != ordered.suv))
+    """SUV к SUV — при прочих равных (Run Flat отсекается жёстко в find_analogs)."""
+    return int(tl.is_suv(o.get("full", "")) != ordered.suv)
 
 
 def price_group(price, budget):
@@ -241,7 +243,8 @@ def find_analogs(site_key, ordered, season, budget, need_qty, session=None):
         res.ordered_in_stock = max(in_stock_same, key=lambda o: o.get("quantity") or 0)
 
     same_ids = {id(o) for o in same_model}
-    candidates = [o for o in offers if id(o) not in same_ids]
+    # Run Flat — СТРОГО: к Run Flat только Run Flat, к обычной шине — никогда Run Flat
+    candidates = [o for o in offers if id(o) not in same_ids and is_run_flat_offer(o) == ordered.run_flat]
     checks = 0
     while True:
         pool = [o for o in candidates if _eligible(o, need_qty)]

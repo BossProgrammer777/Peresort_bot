@@ -301,8 +301,9 @@ def build_app(token):
             QTY: [MessageHandler(text, get_qty)],
             SEASON: [MessageHandler(text, get_season)],
         },
+        # /start и /cancel работают на любом шаге. allow_reentry НЕ включать: тогда любой текст
+        # попадает в entry_text (точка входа на любой текст) вместо обработчика текущего шага.
         fallbacks=[CommandHandler("cancel", cancel), CommandHandler("start", start)],
-        allow_reentry=True,
     )
     app.add_handler(TypeHandler(Update, access_guard), group=-1)
     app.add_handler(CommandHandler("id", cmd_id))

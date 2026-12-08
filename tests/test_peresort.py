@@ -413,3 +413,8 @@ def test_next_slug_without_season_prefix():
     la2 = next(v for v in tl.flatten_results(results) if "Latitude" in v["model"])
     assert la2["labels"] == ["Хіт продажу"]
     assert la2["url"] == "https://rezina.cc/michelin-latitude-alpin-2-la2-255-55r19-109v"
+
+
+def test_label_hit_variants():
+    assert tl.labels_from_text("Хіт продажів NOKIAN") == ["Хіт продажів"]
+    assert tl.labels_from_text("Хит продаж GOFORM") == ["Хит продаж"]

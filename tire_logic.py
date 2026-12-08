@@ -126,6 +126,24 @@ _SEASON_LEAD_RE = re.compile(
     r"(?iu)^\s*(купить\s+|купити\s+)?(зимов\w*|зимн\w*|літн\w*|летн\w*|всесезон\w*)\s+шин\w*\s+")
 
 
+def season_of_slug(slug):
+    """'zimnyaya-shina-…' -> 'zimnyaya'; слаг без сезона -> None."""
+    for sp in SEASON_PARAM:
+        if (slug or "").startswith(sp + "-"):
+            return sp
+    return None
+
+
+def season_of_name(name):
+    """Сезон по началу названия: 'Зимова шина …' / 'Летняя шина …' -> префикс; иначе None."""
+    m = re.match(r"(?iu)\s*(?:купить\s+|купити\s+)?(зимов|зимн|літн|летн|всесезон)", name or "")
+    if not m:
+        return None
+    w = m.group(1).lower()
+    return {"зимов": "zimnyaya", "зимн": "zimnyaya", "літн": "letnyaya",
+            "летн": "letnyaya", "всесезон": "vsesezonnaya"}[w]
+
+
 def strip_season_lead(name):
     """'Зимова шина MICHELIN Pilot Alpin 5' -> 'MICHELIN Pilot Alpin 5'."""
     return _SEASON_LEAD_RE.sub("", name or "").strip()
@@ -377,17 +395,21 @@ def _parse_next_catalog(html, w, p, d, origin, season_prefix, results):
         if not slug_m:
             continue
         slug = slug_m.group(1).lstrip("/")
-        # Фильтр по сезону: слаг начинается с letnyaya-/zimnyaya-/vsesezonnaya-
-        if season_prefix and not slug.startswith(season_prefix):
+        # Бренд + модель из productModel.name (там же сезонное слово в начале — срежем)
+        mm = re.search(r'"productModel":\{[^{}]*?"name":"([^"]+)"', block)
+        model_name = mm.group(1) if mm else ""
+        # Фильтр по сезону: по префиксу слага (zimnyaya-…), а если его нет (бывают слаги вида
+        # michelin-latitude-alpin-2-…) — по названию модели «Зимова шина …». Нет ни того,
+        # ни другого — оставляем: каталог и так отфильтрован по сезону параметром season.
+        item_season = season_of_slug(slug) or season_of_name(model_name)
+        if season_prefix and item_season and item_season != season_prefix:
             continue
         # Размер + индексы: самое длинное значение "name", совпадающее с искомым размером
         size_names = [m.group(1) for m in re.finditer(r'"name":"([^"]+)"', block) if size_re.search(m.group(1))]
         if not size_names:
             continue
         size_name = max(size_names, key=len)  # "255/45R20 105V XL" длиннее, чем просто "255/45R20"
-        # Бренд + модель из productModel.name (там же сезонное слово в начале — срежем)
-        mm = re.search(r'"productModel":\{[^{}]*?"name":"([^"]+)"', block)
-        model_clean = strip_season_lead(mm.group(1) if mm else "")
+        model_clean = strip_season_lead(model_name)
         full_name = (model_clean + " " + size_name).strip()
         stock = _parse_stock_obj(block)
         # Артикул = поле "sku" товара (на сайте — «Артикул»)
@@ -679,15 +701,6 @@ def diagnose(site_key, size, season_prefix=None, session=None):
         m = re.search(r'"stock":\{', text)
         if m:
             out.append("Сырой stock первого товара: " + (_balanced_object(text, m.end() - 1) or "?")[:300])
-        # Поля, похожие на лейблы/бейджи, во всех товарах страницы (если «Хіт продажу» лежит не в stock.label)
-        keys = {}
-        for km in re.finditer(r'"(\w*(?:label|badge|sticker|hit|promo|tag|mark)\w*)":("[^"]{0,40}"|\{[^{}]{0,120}\}|\[[^\]]{0,120}\]|true|[\d.]+)',
-                              text, re.I):
-            k, val = km.group(1), km.group(2)
-            if val not in ("null", '""', "[]", "{}", "false", "0") and len(keys.setdefault(k, [])) < 3 and val not in keys[k]:
-                keys[k].append(val)
-        if keys:
-            out.append("Поля-лейблы в JSON: " + "; ".join(f"{k}={' | '.join(v)}" for k, v in list(keys.items())[:12]))
 
     if found_dg:
         out.append("\n— data-ga, первые карточки —")

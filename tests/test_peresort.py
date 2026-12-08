@@ -395,3 +395,21 @@ def test_next_stock_label_parsed():
     results = {}
     tl._parse_next_catalog(html, "255", "55", "18", "https://rezina.cc", "zimnyaya", results)
     assert tl.flatten_results(results)[0]["labels"] == ["Спецціна"]
+
+
+def test_next_slug_without_season_prefix():
+    """Слаг без сезона (michelin-latitude-alpin-2-…): сезон по названию модели."""
+    html = next_catalog_html([
+        next_product("michelin-latitude-alpin-2-la2-255-55r19-109v", "Зимова шина MICHELIN Latitude Alpin 2 (LA2)",
+                     "255/55R18 109V XL N0", 8616, 4, label="Хіт продажу"),
+        next_product("x-summer-255-55r18", "Літня шина Foo Summer", "255/55R18 109V", 5000, 10),
+        next_product("y-unknown-255-55r18", "Bar Baz", "255/55R18 109V", 5100, 10),
+        next_product("letnyaya-shina-z-255-55r18", "Зимова шина Z", "255/55R18 109V", 5200, 10),  # слаг важнее
+    ])
+    results = {}
+    tl._parse_next_catalog(html, "255", "55", "18", "https://rezina.cc", "zimnyaya", results)
+    models = sorted(v["model"] for v in tl.flatten_results(results))
+    assert models == ["Bar Baz", "MICHELIN Latitude Alpin 2 (LA2)"]
+    la2 = next(v for v in tl.flatten_results(results) if "Latitude" in v["model"])
+    assert la2["labels"] == ["Хіт продажу"]
+    assert la2["url"] == "https://rezina.cc/michelin-latitude-alpin-2-la2-255-55r19-109v"

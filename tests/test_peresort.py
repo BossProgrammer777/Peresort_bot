@@ -1,0 +1,301 @@
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import analogs  # noqa: E402
+import texts  # noqa: E402
+import tire_logic as tl  # noqa: E402
+from mocks import (dg_card, dg_catalog_html, next_catalog_html, next_product,  # noqa: E402
+                   product_page_html)
+
+ORDER = "Зимняя шина MICHELIN Pilot Alpin 5 SUV 255/55R18 109V XL"
+
+
+# ---------------------------------------------------------------- разбор ввода
+
+def test_parse_ordered_example():
+    o = analogs.parse_ordered(ORDER)
+    assert o.size == ("255", "55", "18")
+    assert o.model == "MICHELIN Pilot Alpin 5 SUV"
+    assert o.tail == "255/55R18 109V XL"
+    assert o.season == "zimnyaya"
+    assert o.key == "michelin pilot alpin 5 suv"
+    assert o.suv and not o.run_flat
+
+
+@pytest.mark.parametrize("text,season", [
+    ("Летняя шина Michelin Pilot Sport 4 225/45R18 95Y XL", "letnyaya"),
+    ("Всесезонная шина Michelin CrossClimate 2 205/55 R16 91H", "vsesezonnaya"),
+    ("Michelin Pilot Sport 4 225/45R18", None),
+    ("Hankook Winter i*cept evo3 W330 255/55R18 109V", "zimnyaya"),
+])
+def test_season_detection(text, season):
+    assert analogs.parse_ordered(text).season == season
+
+
+def test_size_not_confused_with_model_digits():
+    o = analogs.parse_ordered("Hankook Winter i*cept evo3 W330 255/55R18 109V")
+    assert o.size == ("255", "55", "18")
+    assert o.model == "Hankook Winter i*cept evo3 W330"
+
+
+def test_model_after_size_and_runflat():
+    o = analogs.parse_ordered("225/45R18 95Y XL RunFlat Bridgestone Potenza S001")
+    assert o.size == ("225", "45", "18")
+    assert o.run_flat
+    assert "Bridgestone Potenza S001" in o.model
+    assert o.key.endswith("run flat")
+
+
+def test_no_size():
+    assert analogs.parse_ordered("Michelin Pilot Alpin 5") is None
+
+
+@pytest.mark.parametrize("text,val", [("4250", 4250), ("4 250", 4250), ("4250 грн", 4250),
+                                      ("4250.50", 4250), ("abc", None), ("5", None)])
+def test_parse_price(text, val):
+    assert analogs.parse_price(text) == val
+
+
+def test_parse_qty():
+    assert analogs.parse_qty("4") == 4
+    assert analogs.parse_qty("2 шт") == 2
+    assert analogs.parse_qty("0") is None
+    assert analogs.parse_qty("много") is None
+
+
+# ---------------------------------------------------------------- парсер Next.js
+
+def test_next_catalog_stock_and_sku():
+    html = next_catalog_html([
+        next_product("zimnyaya-shina-michelin-x-ice-snow-suv-255-55r18-109h-xl",
+                     "Зимова шина MICHELIN X-Ice Snow SUV", "255/55R18 109H XL", 4100, 12, sku="555777"),
+        next_product("zimnyaya-shina-nokian-hakka-r5-suv-255-55r18-109r-xl",
+                     "Зимова шина Nokian Hakkapeliitta R5 SUV", "255/55R18 109R XL", 4300, 0),
+        next_product("letnyaya-shina-x-255-55r18", "Літня шина X Y", "255/55R18 109V", 3000, 5),
+    ])
+    results = {}
+    added = tl._parse_next_catalog(html, "255", "55", "18", "https://rezina.cc", "zimnyaya", results)
+    assert added == 2  # летняя отфильтрована по сезону
+    items = {v["model"]: v for v in tl.flatten_results(results)}
+    x = items["MICHELIN X-Ice Snow SUV"]
+    assert x["price"] == 4100 and x["price_old"] == 4400
+    assert x["quantity"] == 12 and x["status"] == "ACTIVE" and x["in_stock"] is True
+    assert x["article"] == "555777"
+    assert x["full"] == "MICHELIN X-Ice Snow SUV 255/55R18 109H XL"
+    assert x["url"] == "https://rezina.cc/zimnyaya-shina-michelin-x-ice-snow-suv-255-55r18-109h-xl"
+    assert items["Nokian Hakkapeliitta R5 SUV"]["in_stock"] is False
+
+
+def test_stock_state():
+    assert tl.stock_state("ACTIVE", 4) is True
+    assert tl.stock_state("ACTIVE", 0) is False
+    assert tl.stock_state("INACTIVE", 10) is False
+    assert tl.stock_state("ACTIVE", None) is None
+
+
+def test_origin_without_uk():
+    assert tl.site_origin("https://tyresale.com.ua/uk") == "https://tyresale.com.ua"
+
+
+# ---------------------------------------------------------------- наличие по тексту
+
+@pytest.mark.parametrize("text,in_stock,qty", [
+    ("Остаток: 12 шт.", True, 12),
+    ("Залишок: 4 шт", True, 4),
+    ("В наличии: >20 шт", True, 20),
+    ("8 шт. в наличии", True, 8),
+    ("Нет в наличии", False, 0),
+    ("Під замовлення", False, 0),
+    ("Есть в наличии", True, None),
+    ("Цена 4 100 грн", None, None),
+])
+def test_parse_stock_text(text, in_stock, qty):
+    st = tl.parse_stock_text(text)
+    assert st["in_stock"] is in_stock and st["quantity"] == qty
+
+
+def test_product_page_buy_button_beats_related_block():
+    html = product_page_html("Зимняя шина Foo Bar 255/55R18", "<span>4 200 грн</span><button>Купить</button>")
+    st = tl.parse_product_page(html)
+    assert st["in_stock"] is True and st["quantity"] is None
+
+
+def test_product_page_out_of_stock():
+    html = product_page_html("Купить шину Foo 255/55R18", "<span>4 200 грн</span><b>Нет в наличии</b>")
+    assert tl.parse_product_page(html)["in_stock"] is False
+
+
+def test_product_page_qty():
+    html = product_page_html("Foo 255/55R18", "<span>Остаток: 2 шт.</span><button>Купить</button>")
+    st = tl.parse_product_page(html)
+    assert st["in_stock"] is True and st["quantity"] == 2
+
+
+# ---------------------------------------------------------------- выбор аналогов
+
+def _offer(model, price, suv=True, qty=10):
+    full = f"{model}{' SUV' if suv else ''} 255/55R18 109H XL"
+    return {"full": full, "model": model, "price": price, "url": f"https://x/{model}",
+            "key": tl.model_key_from_title(full), "in_stock": True, "quantity": qty,
+            "verified": False, "stock_note": f"остаток {qty} шт", "article": None}
+
+
+def test_pick_three_groups():
+    o = analogs.parse_ordered(ORDER)
+    offers = [_offer("A", 3500), _offer("B", 3900), _offer("C", 4200), _offer("D", 4300),
+              _offer("E", 4600), _offer("F", 5200)]
+    picks = analogs.pick_analogs(offers, 4250, o)
+    assert [p["price"] for p in picks] == [3900, 4200, 4600]
+    assert [analogs.price_group(p["price"], 4250) for p in picks] == ["cheaper", "same", "pricier"]
+
+
+def test_pick_prefers_same_type():
+    o = analogs.parse_ordered(ORDER)  # SUV
+    offers = [_offer("Plain", 4250, suv=False), _offer("Suvvy", 4300, suv=True)]
+    picks = analogs.pick_analogs(offers, 4250, o)
+    assert picks[0]["model"] == "Plain" or picks[1]["model"] == "Plain"
+    same = [p for p in picks if analogs.price_group(p["price"], 4250) == "same"]
+    # в группе «та же цена» первым взят SUV
+    assert analogs.pick_analogs(offers, 4250, o, max_count=1)[0]["model"] == "Suvvy"
+    assert same
+
+
+def test_pick_widens_range():
+    o = analogs.parse_ordered(ORDER)
+    offers = [_offer("Far cheap", 3000), _offer("Far pricey", 5000)]  # −29%, +17.6%
+    picks = analogs.pick_analogs(offers, 4250, o)
+    assert [p["price"] for p in picks] == [3000, 5000]
+
+
+def test_pick_fills_missing_group_and_distinct_models():
+    o = analogs.parse_ordered(ORDER)
+    offers = [_offer("A", 3800), _offer("A", 3850), _offer("B", 3900), _offer("C", 3700)]
+    picks = analogs.pick_analogs(offers, 4250, o)
+    assert len(picks) == 3
+    assert len({p["key"] for p in picks}) == 3  # одна позиция на модель
+
+
+# ---------------------------------------------------------------- сквозной поиск на моках
+
+@pytest.fixture
+def fake_fetch(monkeypatch):
+    pages = {}
+    calls = []
+
+    def _fetch(session, url, headers, retries=4):
+        calls.append(url)
+        for prefix, html in pages.items():
+            if url.startswith(prefix) and "&page=" not in url:
+                return html
+        if "&page=" in url:
+            return "<html></html>"
+        return None
+
+    monkeypatch.setattr(tl, "fetch_page", _fetch)
+    return pages, calls
+
+
+def test_find_analogs_next(fake_fetch):
+    pages, calls = fake_fetch
+    pages["https://rezina.cc/shiny?shirina_shina=255&profil=55&diametr_shina=r18&season=zimnie"] = next_catalog_html([
+        next_product("zimnyaya-shina-michelin-pilot-alpin-5-suv-255-55r18-109v-xl",
+                     "Зимова шина MICHELIN Pilot Alpin 5 SUV", "255/55R18 109V XL", 4250, 0),
+        next_product("zimnyaya-shina-a-suv-255-55r18", "Зимова шина Brand A SUV", "255/55R18 109H XL", 3950, 8, sku="100201"),
+        next_product("zimnyaya-shina-b-suv-255-55r18", "Зимова шина Brand B SUV", "255/55R18 109H XL", 4200, 2, sku="100202"),
+        next_product("zimnyaya-shina-c-suv-255-55r18", "Зимова шина Brand C SUV", "255/55R18 109H XL", 4250, 6, sku="100203"),
+        next_product("zimnyaya-shina-d-suv-255-55r18", "Зимова шина Brand D SUV", "255/55R18 109H XL", 4600, 20, sku="100204"),
+        next_product("zimnyaya-shina-e-suv-255-55r18", "Зимова шина Brand E SUV", "255/55R18 109H XL", 4400, 9,
+                     status="INACTIVE", sku="100205"),
+    ])
+    o = analogs.parse_ordered(ORDER)
+    res = analogs.find_analogs("rezina", o, "zimnyaya", 4250, 4, session=object())
+    assert not res.fetch_failed
+    assert res.total == 6
+    assert res.ordered_in_stock is None
+    # B (2 шт < 4) и E (INACTIVE) и заказанная модель — отброшены
+    assert [p["model"] for p in res.picks] == ["Brand A SUV", "Brand C SUV", "Brand D SUV"]
+    assert res.page_checks == 0
+    txt = texts.client_text(o, "zimnyaya", res.picks)
+    assert txt.startswith("Добрий день! Ви замовляли у нас зимові шини MICHELIN Pilot Alpin 5 SUV 255/55R18 109V XL, "
+                          "але, на жаль, їх зараз немає в наявності 😔")
+    assert "1. Brand A SUV 255/55R18 109H XL — 3 950 грн/шт · https://rezina.cc/zimnyaya-shina-a-suv-255-55r18" in txt
+    assert txt.endswith("Підкажіть, який варіант вам підходить? 😊")
+    summary = texts.manager_summary(o, res)
+    assert "арт. 100201" in summary and "остаток 8 шт" in summary
+
+
+def test_find_analogs_warns_if_ordered_in_stock(fake_fetch):
+    pages, _ = fake_fetch
+    pages["https://autotema.ua/shiny?"] = next_catalog_html([
+        next_product("zimnyaya-shina-michelin-pilot-alpin-5-suv-255-55r18-109v-xl",
+                     "Зимова шина MICHELIN Pilot Alpin 5 SUV", "255/55R18 109V XL", 4250, 10),
+        next_product("zimnyaya-shina-a-suv-255-55r18", "Зимова шина Brand A SUV", "255/55R18 109H XL", 4100, 8),
+    ])
+    o = analogs.parse_ordered(ORDER)
+    res = analogs.find_analogs("autotema", o, "zimnyaya", 4250, 4, session=object())
+    assert res.ordered_in_stock is not None
+    assert [p["model"] for p in res.picks] == ["Brand A SUV"]
+    assert "ЕСТЬ в наличии" in texts.manager_summary(o, res)
+    assert "відмінний аналог" in texts.client_text(o, "zimnyaya", res.picks)
+
+
+def test_find_analogs_data_ga_with_product_pages(fake_fetch):
+    pages, calls = fake_fetch
+    cat = "https://greenshina.com.ua/shiny?shirina_shina=255&profil=55&diametr_shina=r18&season=zimnie"
+    pages[cat] = dg_catalog_html([
+        # остаток прямо в карточке
+        dg_card("/zimnyaya-shina-nokian-r5-suv-255-55-r18", "Зимняя шина Nokian Hakkapeliitta R5 SUV 255/55R18 109R XL",
+                4300, "<div class='stock'>Остаток: 8 шт.</div>"),
+        # нет данных в карточке -> страница товара: остаток 2 (< 4) -> отброс
+        dg_card("/zimnyaya-shina-pirelli-ice-zero-suv-255-55-r18", "Зимняя шина Pirelli Ice Zero SUV 255/55R18 109H XL", 3950),
+        # нет данных в карточке -> страница товара: кнопка «Купить» -> в наличии
+        dg_card("/zimnyaya-shina-conti-wc-suv-255-55-r18", "Зимняя шина Continental WinterContact SUV 255/55R18 109V XL", 3900),
+        # «Нет в наличии» прямо в карточке
+        dg_card("/zimnyaya-shina-goodyear-ug-suv-255-55-r18", "Зимняя шина Goodyear UltraGrip SUV 255/55R18 109H XL",
+                4600, "<span>Нет в наличии</span>"),
+        # дороже: страница товара -> «Під замовлення»
+        dg_card("/zimnyaya-shina-hankook-suv-255-55-r18", "Зимняя шина Hankook Winter SUV 255/55R18 109H XL", 4550),
+    ])
+    pages["https://greenshina.com.ua/zimnyaya-shina-pirelli"] = product_page_html(
+        "Pirelli Ice Zero SUV", "<p>3 950 грн</p><p>Остаток: 2 шт.</p><button>Купить</button>")
+    pages["https://greenshina.com.ua/zimnyaya-shina-conti"] = product_page_html(
+        "Continental WinterContact SUV", "<p>3 900 грн</p><button>Купить</button>")
+    pages["https://greenshina.com.ua/zimnyaya-shina-hankook"] = product_page_html(
+        "Hankook Winter SUV", "<p>4 550 грн</p><p>Під замовлення</p>")
+    o = analogs.parse_ordered(ORDER)
+    res = analogs.find_analogs("greenshina", o, "zimnyaya", 4250, 4, session=object())
+    models = [p["model"] for p in res.picks]
+    assert models == ["Continental WinterContact SUV", "Nokian Hakkapeliitta R5 SUV"]
+    assert res.page_checks == 3
+    product_calls = [c for c in calls if "/shiny?" not in c]
+    assert len(product_calls) == 3  # только кандидаты, не весь каталог
+    conti = res.picks[0]
+    assert conti["url"] == "https://greenshina.com.ua/zimnyaya-shina-conti-wc-suv-255-55-r18"
+    assert "Купить" in conti["stock_note"]
+
+
+def test_fetch_failed(fake_fetch):
+    o = analogs.parse_ordered(ORDER)
+    res = analogs.find_analogs("tyresale", o, "zimnyaya", 4250, 4, session=object())
+    assert res.fetch_failed
+
+
+# ---------------------------------------------------------------- тексты
+
+def test_ru_to_uk():
+    assert texts.ru_to_uk("Зимняя шина X") == "Зимова шина X"
+    assert texts.ru_to_uk("летняя шина") == "літня шина"
+    assert texts.ru_to_uk("Всесезонная шина") == "Всесезонна шина"
+
+
+def test_client_text_season_from_button():
+    o = analogs.parse_ordered("Michelin Pilot Sport 4 225/45R18 95Y XL")
+    picks = [_offer("Brand X", 4000), _offer("Brand Y", 4100)]
+    txt = texts.client_text(o, "letnyaya", picks)
+    assert "Ви замовляли у нас літні шини Michelin Pilot Sport 4 225/45R18 95Y XL," in txt
+    assert "4 000 грн/шт" in txt

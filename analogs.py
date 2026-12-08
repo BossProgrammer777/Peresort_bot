@@ -58,6 +58,7 @@ class OrderedTire:
     suv: bool
     run_flat: bool
     studded: bool = False
+    commercial: bool = False   # легкогрузовая «C» (205/65R16C)
 
     @property
     def display(self):
@@ -74,6 +75,7 @@ def parse_ordered(text):
     if not found:
         return None
     size, start, end = found
+    commercial, end = tl.commercial_suffix(raw, end)
     before, after = raw[:start], raw[end:]
     model = re.sub(r"\s+", " ", _NOISE_RE.sub(" ", before)).strip(" ,.-–—:")
     after = after.strip()
@@ -89,13 +91,13 @@ def parse_ordered(text):
             rest = rest[m.end():]
         model = re.sub(r"\s+", " ", _NOISE_RE.sub(" ", rest)).strip(" ,.-–—:")
         after = " ".join(idx)
-    tail = (tl.size_to_str(size) + " " + after).strip()
+    tail = (tl.size_to_str(size) + ("C" if commercial else "") + " " + after).strip()
     title = f"{model} {tail}".strip()
     return OrderedTire(
         raw=raw, size=size, model=model, tail=tail,
         season=detect_season(raw),
         key=tl.model_key_from_title(title) if model else None,
-        suv=tl.is_suv(raw), run_flat=tl.is_run_flat(raw), studded=tl.is_studded(raw),
+        suv=tl.is_suv(raw), run_flat=tl.is_run_flat(raw), studded=tl.is_studded(raw), commercial=commercial,
     )
 
 
@@ -231,16 +233,27 @@ def find_analogs(site_key, ordered, season, budget, need_qty, session=None):
     site = tl.SITES[site_key]
     session = session or tl.make_session()
     res = PickResult(site_key=site_key, site_name=site["name"],
-                     catalog_url=tl.make_catalog_url(ordered.size, season, site["base"]),
+                     catalog_url=tl.make_catalog_url(ordered.size, season, site["base"], ordered.commercial),
                      season=season, budget=budget, need_qty=need_qty, picks=[])
-    results, failed = tl.search_tires(ordered.size, season, site["base"], session=session)
+    results, failed = tl.search_tires(ordered.size, season, site["base"], session=session,
+                                      commercial=ordered.commercial)
+    if ordered.commercial and (failed or not any(v.get("commercial") for v in tl.flatten_results(results))):
+        # Каталога r16c на сайте может не быть — ищем в обычном r16 и берём только «C»
+        results2, failed2 = tl.search_tires(ordered.size, season, site["base"], session=session)
+        if not failed2:
+            for key, vs in results2.items():
+                have = {v["url"] for v in results.get(key, [])}
+                results.setdefault(key, []).extend(v for v in vs if v["url"] not in have)
+            res.catalog_url = tl.make_catalog_url(ordered.size, season, site["base"])
+        failed = failed and failed2
     if failed:
         res.fetch_failed = True
         return res
     offers = tl.flatten_results(results)
     res.total = len(offers)
 
-    same_model = [o for o in offers if ordered.key and o["key"] == ordered.key]
+    same_model = [o for o in offers if ordered.key and o["key"] == ordered.key
+                  and bool(o.get("commercial")) == ordered.commercial]
     in_stock_same = [o for o in same_model if o.get("in_stock")
                      and (o.get("quantity") is None or o["quantity"] >= need_qty)]
     if in_stock_same:
@@ -250,7 +263,8 @@ def find_analogs(site_key, ordered, season, budget, need_qty, session=None):
     # СТРОГО: Run Flat только к Run Flat; шип только к шипу (и наоборот — без шипа к нешипованной)
     candidates = [o for o in offers if id(o) not in same_ids
                   and is_run_flat_offer(o) == ordered.run_flat
-                  and bool(o.get("studded")) == ordered.studded]
+                  and bool(o.get("studded")) == ordered.studded
+                  and bool(o.get("commercial")) == ordered.commercial]  # C только к C, легковой — никогда C
     checks = 0
     while True:
         pool = [o for o in candidates if _eligible(o, need_qty)]

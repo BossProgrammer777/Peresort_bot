@@ -545,3 +545,71 @@ def test_studded_data_ga_card():
 ])
 def test_studded_param_title_not_a_stud(text, studded):
     assert tl.is_studded(text) is studded
+
+
+# ---------------------------------------------------------------- легкогрузовые «C» — строго
+
+@pytest.mark.parametrize("text,commercial,tail", [
+    ("Зимняя шина CONTINENTAL VanContact Winter 205/65R16C 107/105T", True, "205/65R16C 107/105T"),
+    ("Зимняя шина CONTINENTAL VanContact Winter 205/65R16С 107/105T", True, "205/65R16C 107/105T"),  # кир. С
+    ("Зимняя шина CONTINENTAL VanContact Winter 205/65 R16 C 107/105T", True, "205/65R16C 107/105T"),
+    ("Зимняя шина Nokian Hakkapeliitta R5 205/65R16 99R", False, "205/65R16 99R"),
+    ("Continental 205/65R16 Continental", False, "205/65R16 Continental"),
+])
+def test_commercial_parsing(text, commercial, tail):
+    o = analogs.parse_ordered(text)
+    assert o.commercial is commercial and o.tail == tail
+
+
+def test_commercial_name_and_size_regex():
+    assert tl.is_commercial_name("CONTINENTAL VanContact Winter 205/65R16C 107/105T", "205", "65", "16")
+    assert tl.is_commercial_name("X 205/65 R16 C 107/105T", "205", "65", "16")
+    assert not tl.is_commercial_name("Nokian Hakkapeliitta R5 205/65R16 99R", "205", "65", "16")
+    rx = tl.size_title_regex("205", "65", "16")
+    assert rx.search("205/65R16C 107/105T") and rx.search("205/65R16 99T")
+    assert not rx.search("205/65R165")
+
+
+def _c_catalog():
+    return next_catalog_html([
+        next_product("zimnyaya-shina-continental-vancontact-winter-205-65r16c-107-105t",
+                     "Зимова шина CONTINENTAL VanContact Winter", "205/65R16C 107/105T", 8950, 0),
+        next_product("zimnyaya-shina-michelin-agilis-alpin-205-65r16c-107-105t",
+                     "Зимова шина MICHELIN Agilis Alpin", "205/65R16C 107/105T", 9200, 8),
+        next_product("zimnyaya-shina-nokian-wr-c3-205-65r16c", "Зимова шина Nokian Tyres WR C3",
+                     "205/65R16C 107/105T", 8400, 12, label="Хіт продажу"),
+        next_product("zimnyaya-shina-bridgestone-blizzak-icepeak-205-65r16-99t", "Зимова шина BRIDGESTONE Blizzak IcePeak",
+                     "205/65R16 99T", 5899, 4, label="Безкоштовна доставка"),
+        next_product("zimnyaya-shina-nokian-hakkapeliitta-r5-205-65r16-99r", "Зимова шина Nokian Tyres Hakkapeliitta R5",
+                     "205/65R16 99R", 6691, 10),
+        next_product("zimnyaya-shina-continental-ts860s-205-65r16-95h", "Зимова шина CONTINENTAL WinterContact TS 860 S",
+                     "205/65R16 95H", 7421, 10),
+    ])
+
+
+def test_commercial_only_c_for_c_and_never_for_passenger(fake_fetch):
+    """Скриншот: к VanContact Winter 205/65R16C бот предложил легковые 205/65R16 — так быть не должно."""
+    pages, calls = fake_fetch
+    pages["https://rezina.cc/shiny?shirina_shina=205&profil=65&diametr_shina=r16"] = _c_catalog()  # и r16, и r16c
+    o = analogs.parse_ordered("Зимняя шина CONTINENTAL VanContact Winter 205/65R16C 107/105T")
+    res = analogs.find_analogs("rezina", o, "zimnyaya", 8950, 4, session=object())
+    assert calls[0].startswith("https://rezina.cc/shiny?shirina_shina=205&profil=65&diametr_shina=r16c&")
+    assert sorted(p["model"] for p in res.picks) == ["MICHELIN Agilis Alpin", "Nokian Tyres WR C3"]
+    txt = texts.client_text(o, "zimnyaya", res.picks)
+    assert "зимові шини CONTINENTAL VanContact Winter 205/65R16C 107/105T" in txt
+    assert "205/65R16 99" not in txt
+
+    p = analogs.parse_ordered("Зимняя шина GOODYEAR UltraGrip 9+ 205/65R16 95T")
+    res2 = analogs.find_analogs("rezina", p, "zimnyaya", 7000, 4, session=object())
+    assert res2.picks and not any(x["commercial"] for x in res2.picks)
+
+
+def test_commercial_falls_back_to_plain_catalog(fake_fetch):
+    """Если каталога r16c нет (страница не открылась) — ищем в r16 и берём только C."""
+    pages, calls = fake_fetch
+    pages["https://rezina.cc/shiny?shirina_shina=205&profil=65&diametr_shina=r16&"] = _c_catalog()  # только r16
+    o = analogs.parse_ordered("Зимняя шина CONTINENTAL VanContact Winter 205/65R16C 107/105T")
+    res = analogs.find_analogs("rezina", o, "zimnyaya", 8950, 4, session=object())
+    assert not res.fetch_failed
+    assert any("diametr_shina=r16c&" in c for c in calls) and any("diametr_shina=r16&" in c for c in calls)
+    assert sorted(p["model"] for p in res.picks) == ["MICHELIN Agilis Alpin", "Nokian Tyres WR C3"]

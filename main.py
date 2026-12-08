@@ -262,10 +262,12 @@ async def cmd_diag(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(usage, parse_mode=ParseMode.HTML)
         return
     size = found[0]
+    commercial = tl.commercial_suffix(rest, found[2])[0]
     season = analogs.detect_season(rest) or {"лето": "letnyaya", "зима": "zimnyaya"}.get(args[-1].lower())
-    await update.message.reply_text(f"🔧 Диагностика {args[0]} {tl.size_to_str(size)} {season or ''}… ⏳")
+    await update.message.reply_text(
+        f"🔧 Диагностика {args[0]} {tl.size_to_str(size)}{'C' if commercial else ''} {season or ''}… ⏳")
     try:
-        report = await asyncio.to_thread(tl.diagnose, args[0].lower(), size, season)
+        report = await asyncio.to_thread(tl.diagnose, args[0].lower(), size, season, None, commercial)
     except Exception as ex:
         log.exception("[diag] ошибка")
         report = f"Ошибка диагностики: {type(ex).__name__}: {ex}"

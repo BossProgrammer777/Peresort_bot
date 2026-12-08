@@ -121,7 +121,23 @@ def speed_index_from_name(name):
 
 
 def size_title_regex(w, p, d):
-    return re.compile(rf"\b{w}\s*/\s*{p}\s*[A-Za-z]{{0,3}}\s*{d}\b")
+    """Размер в названии: 205/65R16, 205/65 ZR16, а также легкогрузовой 205/65R16C / 205/65R16 C."""
+    return re.compile(rf"\b{w}\s*/\s*{p}\s*[A-Za-z]{{0,3}}\s*{d}(?:\s?[CС])?(?![\w])")
+
+
+# Легкогрузовая (C, commercial): «C»/«С» (лат./кир.) сразу после диаметра — 205/65R16C, 205/65R16 C
+_C_AFTER_RE = re.compile(r"\s?[CС](?![\w])")
+
+
+def commercial_suffix(text, pos):
+    """Есть ли «C» сразу после диаметра (позиция pos — конец размера). -> (bool, новый конец)."""
+    m = _C_AFTER_RE.match(text or "", pos)
+    return (True, m.end()) if m else (False, pos)
+
+
+def is_commercial_name(name, w, p, d):
+    """'205/65R16C 107/105T' -> True; '205/65R16 99T' -> False."""
+    return bool(re.search(rf"\b{w}\s*/\s*{p}\s*[A-Za-z]{{0,3}}\s*{d}\s?[CС](?![\w])", name or ""))
 
 
 def model_key_from_title(title):
@@ -178,8 +194,8 @@ def split_model_size(full, w, p, d):
     return full[:m.start()].strip(), full[m.start():].strip()
 
 
-def make_catalog_url(s, sp, base="https://rezina.cc"):
-    url = f"{base}/shiny?shirina_shina={s[0]}&profil={s[1]}&diametr_shina=r{s[2]}"
+def make_catalog_url(s, sp, base="https://rezina.cc", commercial=False):
+    url = f"{base}/shiny?shirina_shina={s[0]}&profil={s[1]}&diametr_shina=r{s[2]}{'c' if commercial else ''}"
     if sp in SEASON_PARAM:
         url += f"&season={SEASON_PARAM[sp]}"
     return url
@@ -398,10 +414,9 @@ def _stock_note(status, quantity):
     return f"статус {status}" if status else ""
 
 
-def _studded_by_params(text, start):
-    """Значение «Шип» среди параметров САМОГО товара (только его JSON-объект, без фильтров страницы)."""
-    obj = _balanced_object(text, start, limit=60000) or ""
-    return any(v.strip().lower() in _STUD_VALUES for v in re.findall(r'"name":"([^"]{1,30})"', obj))
+def _param_values(obj):
+    """Значения параметров САМОГО товара (его JSON-объект, без фильтров страницы), в нижнем регистре."""
+    return {v.strip().lower() for v in re.findall(r'"name":"([^"]{1,40})"', obj or "")}
 
 
 def _parse_next_catalog(html, w, p, d, origin, season_prefix, results):
@@ -439,6 +454,7 @@ def _parse_next_catalog(html, w, p, d, origin, season_prefix, results):
         model_clean = strip_season_lead(model_name)
         full_name = (model_clean + " " + size_name).strip()
         stock = _parse_stock_obj(block)
+        params = _param_values(_balanced_object(text, starts[i], limit=60000))
         # Артикул = поле "sku" товара (на сайте — «Артикул»)
         am = re.search(r'"sku":\s*"?([\w\-./]{3,40})"?', block)
         article = am.group(1) if am and am.group(1) != "null" else None
@@ -456,7 +472,8 @@ def _parse_next_catalog(html, w, p, d, origin, season_prefix, results):
             "quantity": quantity, "status": status,
             "in_stock": stock_state(status, quantity), "stock_note": _stock_note(status, quantity),
             "labels": [stock["label"]] if stock.get("label") else [],
-            "studded": is_studded(f"{full_name} {url}") or _studded_by_params(text, starts[i]),
+            "studded": is_studded(f"{full_name} {url}") or bool(params & _STUD_VALUES),
+            "commercial": is_commercial_name(size_name, w, p, d) or any("легковантаж" in v for v in params),
             "source": "next", "key": key, "verified": False,
         })
         added += 1
@@ -587,19 +604,20 @@ def _parse_data_ga(soup, w, p, d, origin, results):
             "in_stock": stock["in_stock"], "stock_note": stock["note"],
             "labels": labels_from_text(card_text) if len(card_text) <= 1500 else [],
             "studded": is_studded(f"{full_name} {link} {card_text if len(card_text) <= 1500 else ''}"),
+            "commercial": is_commercial_name(full_name, w, p, d),
             "source": "data-ga", "key": key, "verified": False,
         })
         found += 1
     return found
 
 
-def search_tires(size, season_prefix, base="https://rezina.cc", session=None):
+def search_tires(size, season_prefix, base="https://rezina.cc", session=None, commercial=False):
     """Все товары нужного размера (и сезона) из каталога площадки.
     Возвращает (results, fetch_failed): results = {ключ модели: [варианты]}."""
     from bs4 import BeautifulSoup
     origin = site_origin(base)
     w, p, d = size
-    base_url = make_catalog_url(size, season_prefix, base)
+    base_url = make_catalog_url(size, season_prefix, base, commercial)
     session = session or make_session()
     results = {}
     fetch_failed = False
@@ -692,19 +710,20 @@ def _labels_stats(items):
     c = Counter(lbl for v in items for lbl in v.get("labels", []))
     with_label = sum(1 for v in items if v.get("labels"))
     stats = ", ".join(f"{k} ×{n}" for k, n in c.most_common()) or "нет"
+    com = sum(1 for v in items if v.get("commercial"))
     studded = [v["full"] for v in items if v.get("studded")]
     st = f"\nШип: {len(studded)} из {len(items)}" + (f" (напр. {studded[0]})" if studded else "")
-    return f"С лейблом: {with_label} из {len(items)} ({stats})" + st
+    return f"С лейблом: {with_label} из {len(items)} ({stats})" + st + f"\nЛегкогрузовые (C): {com} из {len(items)}"
 
 
-def diagnose(site_key, size, season_prefix=None, session=None):
+def diagnose(site_key, size, season_prefix=None, session=None, commercial=False):
     """Отчёт о том, что парсер видит на площадке: движок, товары, наличие, sku, карточки data-ga."""
     from bs4 import BeautifulSoup
     site = SITES[site_key]
     base = site["base"]
     origin = site_origin(base)
     w, p, d = size
-    url = make_catalog_url(size, season_prefix, base)
+    url = make_catalog_url(size, season_prefix, base, commercial)
     session = session or make_session()
     out = [f"Площадка: {site['name']}", f"URL: {url}"]
     html = fetch_page(session, url, HEADERS, retries=2)
@@ -777,7 +796,8 @@ def diagnose(site_key, size, season_prefix=None, session=None):
                                                           soup.get_text(" ", strip=True))]
     words = list(dict.fromkeys(words))
     out.append("\nСлова со «шип» на странице: " + ("; ".join(words[:15]) or "нет"))
-    all_items = flatten_results(search_tires(size, season_prefix, base, session=session)[0])
+    all_items = flatten_results(search_tires(size, season_prefix, base, session=session, commercial=commercial)[0])
+    out.append(f"Легкогрузовые (C) по всем страницам: {sum(1 for v in all_items if v.get('commercial'))} из {len(all_items)}")
     studded = [v for v in all_items if v.get("studded")]
     out.append(f"Шип по всем страницам каталога: {len(studded)} из {len(all_items)}"
                + (" — " + "; ".join(v["full"] for v in studded[:3]) if studded else ""))

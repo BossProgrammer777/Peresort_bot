@@ -728,6 +728,11 @@ def diagnose(site_key, size, season_prefix=None, session=None):
                        f"status={v['status']} -> в наличии: {v['in_stock']} | sku={v['article']} | "
                        f"лейбл: {', '.join(v['labels']) or '—'}\n  {v['url']}")
         out.append(_labels_stats(flatten_results(res_next)))
+        text_un = _unescape_rsc(html)
+        m0 = re.search(r'\{"urlRelative":"[^"]+","parameterValues":\[', text_un)
+        if m0:
+            names = re.findall(r'"name":"([^"]{1,40})"', _balanced_object(text_un, m0.start(), limit=60000) or "")
+            out.append("Параметры первого товара: " + " | ".join(dict.fromkeys(names))[:700])
         text = _unescape_rsc(html)
         m = re.search(r'"stock":\{', text)
         if m:
@@ -764,6 +769,18 @@ def diagnose(site_key, size, season_prefix=None, session=None):
             out.append(f"\nСтраница товара: {v['url']}\n(в карточке: {v['stock_note'] or 'нет данных'})\n"
                        f"-> в наличии: {st['in_stock']}, кол-во: {st['quantity']} ({st['note'] or 'нет данных'})")
             out.append("Текст после заголовка: " + scope[:700])
+    # Шип: как сайт пишет всё, что связано с шипами, и сколько шипованных по ВСЕМ страницам каталога
+    if "__next_f" in html:
+        words = re.findall(r'"name":"([^"]{0,30}[Шш]ип[^"]{0,30})"', _unescape_rsc(html))
+    else:
+        words = [m.group(0).strip() for m in re.finditer(r"[^\s:;,.]{0,20}\s?[Шш]ип\w*(?:\s\w+)?",
+                                                          soup.get_text(" ", strip=True))]
+    words = list(dict.fromkeys(words))
+    out.append("\nСлова со «шип» на странице: " + ("; ".join(words[:15]) or "нет"))
+    all_items = flatten_results(search_tires(size, season_prefix, base, session=session)[0])
+    studded = [v for v in all_items if v.get("studded")]
+    out.append(f"Шип по всем страницам каталога: {len(studded)} из {len(all_items)}"
+               + (" — " + "; ".join(v["full"] for v in studded[:3]) if studded else ""))
     if not found_dg and not found_next:
         out.append("⚠️ Товары не распознаны. Начало HTML: " + html[:300].replace("\n", " "))
     return "\n".join(out)

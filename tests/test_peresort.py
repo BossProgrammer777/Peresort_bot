@@ -471,3 +471,77 @@ def test_runflat_never_offered_for_regular_and_vice_versa(fake_fetch):
     assert o_rf.run_flat
     res_rf = analogs.find_analogs("rezina", o_rf, "zimnyaya", 9200, 4, session=object())
     assert res_rf.picks and all(analogs.is_run_flat_offer(p) for p in res_rf.picks)
+
+
+# ---------------------------------------------------------------- шип — строго
+
+@pytest.mark.parametrize("text,studded", [
+    ("Зимняя шина Nokian Hakkapeliitta 10p SUV 255/55R18 109T XL (шип)", True),
+    ("Зимняя шина Nokian Hakkapeliitta 10p SUV 255/55R18 109T XL (ШИП)", True),
+    ("Зимняя шипованная шина Nokian Hakkapeliitta 10p 255/55R18", True),
+    ("Зимова шина Nokian Hakkapeliitta 10p 255/55R18 шипована", True),
+    ("https://rezina.cc/zimnyaya-shina-nokian-hakkapeliitta-10p-255-55r18-109t-ship", True),
+    ("Gislaved Nord Frost 200 255/55R18 (під шип)", False),
+    ("Gislaved Nord Frost 200 255/55R18 под шип", False),
+    ("https://x/zimnyaya-shina-gislaved-nord-frost-200-255-55r18-pod-ship", False),
+    ("Шипи: Без шипів", False),
+    ("Можливість шипування: так", False),
+    ("Зимняя шина MICHELIN Pilot Alpin 5 SUV 255/55R18 109V XL", False),
+])
+def test_studded_detection(text, studded):
+    assert tl.is_studded(text) is studded
+
+
+def test_ordered_studded_parsing():
+    o = analogs.parse_ordered("Зимняя шипованная шина Nokian Hakkapeliitta 10p SUV 255/55R18 109T XL")
+    assert o.studded and o.model == "Nokian Hakkapeliitta 10p SUV"
+    assert o.display.endswith("(шип)")
+    o2 = analogs.parse_ordered("Зимняя шина Nokian Hakkapeliitta 10p SUV 255/55R18 109T XL (шип)")
+    assert o2.studded and o2.display == "Nokian Hakkapeliitta 10p SUV 255/55R18 109T XL (шип)"
+    assert "зимові шини Nokian Hakkapeliitta 10p SUV 255/55R18 109T XL (шип)" in texts.ordered_phrase(o2, "zimnyaya")
+
+
+def _stud_catalog():
+    return next_catalog_html([
+        next_product("zimnyaya-shina-nokian-hakka-10p-255-55r18-ship", "Зимова шина Nokian Hakkapeliitta 10p",
+                     "255/55R18 109T XL (шип)", 9000, 10),
+        next_product("zimnyaya-shina-ice-zero-255-55r18", "Зимова шина Pirelli Ice Zero 2",
+                     "255/55R18 109T XL", 8800, 10, spikes="Шип"),          # шип только в параметрах
+        next_product("zimnyaya-shina-nord-frost-255-55r18", "Зимова шина Gislaved Nord Frost 200",
+                     "255/55R18 109T XL", 8700, 10, spikes="Під шип"),      # под шип = не шип
+        next_product("zimnyaya-shina-x-ice-snow-255-55r18", "Зимова шина MICHELIN X-Ice Snow",
+                     "255/55R18 109H XL", 9100, 10, spikes="Без шипів"),
+    ])
+
+
+def test_studded_only_for_studded_and_never_for_regular(fake_fetch):
+    pages, _ = fake_fetch
+    pages["https://rezina.cc/shiny?"] = _stud_catalog()
+    stud = analogs.parse_ordered("Зимняя шина Hankook Winter i*Pike RS2 255/55R18 109T XL (шип)")
+    res = analogs.find_analogs("rezina", stud, "zimnyaya", 9000, 4, session=object())
+    assert sorted(p["model"] for p in res.picks) == ["Nokian Hakkapeliitta 10p", "Pirelli Ice Zero 2"]
+
+    regular = analogs.parse_ordered("Зимняя шина Hankook Winter i*cept RS3 255/55R18 109T XL")
+    res2 = analogs.find_analogs("rezina", regular, "zimnyaya", 9000, 4, session=object())
+    assert sorted(p["model"] for p in res2.picks) == ["Gislaved Nord Frost 200", "MICHELIN X-Ice Snow"]
+
+
+def test_studded_data_ga_card():
+    from bs4 import BeautifulSoup
+    html = dg_catalog_html([
+        dg_card("/zimnyaya-shina-nokian-hakka-10p-255-55-r18", "Зимняя шина Nokian Hakkapeliitta 10p 255/55R18 109T XL (шип)",
+                9000, "<span>В наличии</span>"),
+        dg_card("/zimnyaya-shina-nord-frost-255-55-r18", "Зимняя шина Gislaved Nord Frost 200 255/55R18 109T XL",
+                8700, "<span>Шипы: под шип</span><span>В наличии</span>"),
+    ])
+    results = {}
+    tl._parse_data_ga(BeautifulSoup(html, "html.parser"), "255", "55", "18", "https://greenshina.com.ua", results)
+    by_model = {v["model"]: v["studded"] for v in tl.flatten_results(results)}
+    assert by_model == {"Nokian Hakkapeliitta 10p": True, "Gislaved Nord Frost 200": False}
+
+
+@pytest.mark.parametrize("text,studded", [
+    ("Шипы: под шип", False), ("Шипи: Під шип", False), ("Шипи: Без шипів", False), ("Шипи: Шип", True),
+])
+def test_studded_param_title_not_a_stud(text, studded):
+    assert tl.is_studded(text) is studded

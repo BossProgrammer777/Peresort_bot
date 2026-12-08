@@ -2,10 +2,14 @@
 import json
 
 
-def next_product(slug, model, size_name, price, quantity, status="ACTIVE", sku="100001", price_old=None, label=None):
+def next_product(slug, model, size_name, price, quantity, status="ACTIVE", sku="100001", price_old=None, label=None,
+                 spikes=None):
+    params = [{"id": 1, "name": size_name.split()[0]}, {"id": 2, "name": size_name}]
+    if spikes:  # значение параметра «Шипи»: "Шип" / "Під шип" / "Без шипів"
+        params.append({"id": 3, "name": spikes})
     return {
         "urlRelative": slug,
-        "parameterValues": [{"id": 1, "name": size_name.split()[0]}, {"id": 2, "name": size_name}],
+        "parameterValues": params,
         "productModel": {"id": 7, "name": model},
         "sku": sku,
         "stock": {"price": price, "priceOld": price_old or price + 300, "quantity": quantity,

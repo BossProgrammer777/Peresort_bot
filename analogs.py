@@ -35,7 +35,7 @@ _SEASON_WORDS = (
 )
 
 # Служебные слова, которые не входят в модель
-_NOISE_RE = re.compile(r"(?iu)(?<![\w])(купить|купити|летн\w*|літн\w*|зимн\w*|зимов\w*|всесезон\w*|шин\w*)(?![\w])")
+_NOISE_RE = re.compile(r"(?iu)(?<![\w])(купить|купити|летн\w*|літн\w*|зимн\w*|зимов\w*|всесезон\w*|шин\w*|шипован\w*)(?![\w])")
 # Индексы после размера, если менеджер написал модель ПОСЛЕ размера: 109V, 107/105R, XL, RF, C
 _INDEX_TOKEN_RE = re.compile(r"^\s*(\d{2,3}(?:/\d{2,3})?[A-Za-z]{1,2}|XL|RF|C|ZR|TL|M\+S|M/S)(?![\w+/])", re.I)
 
@@ -57,10 +57,14 @@ class OrderedTire:
     key: str | None      # ключ модели (как у товаров каталога)
     suv: bool
     run_flat: bool
+    studded: bool = False
 
     @property
     def display(self):
-        return f"{self.model} {self.tail}".strip()
+        d = f"{self.model} {self.tail}".strip()
+        if self.studded and not tl.is_studded(d):
+            d += " (шип)"  # «шипованная» было в начале строки и ушло из модели
+        return d
 
 
 def parse_ordered(text):
@@ -91,7 +95,7 @@ def parse_ordered(text):
         raw=raw, size=size, model=model, tail=tail,
         season=detect_season(raw),
         key=tl.model_key_from_title(title) if model else None,
-        suv=tl.is_suv(raw), run_flat=tl.is_run_flat(raw),
+        suv=tl.is_suv(raw), run_flat=tl.is_run_flat(raw), studded=tl.is_studded(raw),
     )
 
 
@@ -243,8 +247,10 @@ def find_analogs(site_key, ordered, season, budget, need_qty, session=None):
         res.ordered_in_stock = max(in_stock_same, key=lambda o: o.get("quantity") or 0)
 
     same_ids = {id(o) for o in same_model}
-    # Run Flat — СТРОГО: к Run Flat только Run Flat, к обычной шине — никогда Run Flat
-    candidates = [o for o in offers if id(o) not in same_ids and is_run_flat_offer(o) == ordered.run_flat]
+    # СТРОГО: Run Flat только к Run Flat; шип только к шипу (и наоборот — без шипа к нешипованной)
+    candidates = [o for o in offers if id(o) not in same_ids
+                  and is_run_flat_offer(o) == ordered.run_flat
+                  and bool(o.get("studded")) == ordered.studded]
     checks = 0
     while True:
         pool = [o for o in candidates if _eligible(o, need_qty)]

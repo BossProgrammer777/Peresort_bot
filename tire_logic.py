@@ -92,6 +92,21 @@ def is_run_flat(text):
     return bool(_RUN_FLAT_RE.search(text or ""))
 
 
+# Шип: «(шип)», «шипована/шипованная», «studded», в ссылке «-ship». «Под шип / під шип / pod-ship» —
+# шина ПОД ошиповку (без шипов), «без шипів / нешип» — тоже не шип: их вырезаем до поиска.
+_NOT_STUD_RE = re.compile(r"(?:під|под)[\s_-]*шип\w*|pod[\s_-]*ship\w*|без[\s_-]*шип\w*|не[\s_-]?шип\w*|"
+                          r"studdable|non[\s_-]?studded", re.I)
+# «Шипы/Шипи» — это заголовок параметра («Шипи: Без шипів»), а не признак шипа, поэтому только «шип»/«шипован…»
+_STUD_RE = re.compile(r"(?<![\w])(?:шип|шипован\w*|studded)(?![\w])|(?<![a-z])ship(?![a-z])", re.I)
+# Точные значения параметра «Шипи» в JSON товара (Next.js)
+_STUD_VALUES = {"шип", "шиповані", "шипована", "шипованная", "шипованные", "шиповая", "studded"}
+
+
+def is_studded(text):
+    """Шипованная шина? 'Nokian Hakkapeliitta 10p 255/55R18 (шип)' -> True; 'під шип' -> False."""
+    return bool(_STUD_RE.search(_NOT_STUD_RE.sub(" ", text or "")))
+
+
 def is_suv(text):
     """Признак внедорожной версии модели (SUV / 4x4)."""
     return bool(re.search(r"\bsuv\b|\b4x4\b", text or "", re.I))
@@ -118,7 +133,7 @@ def model_key_from_title(title):
     m = re.search(r"\d{3}\s*/\s*\d{2,3}\s*[A-Za-z]{0,3}\s*\d{2}", title)
     name = title[:m.start()] if m else title
     # срезаем служебные слова: Купить, Летняя/Зимняя/Всесезонная (рус/укр), шина
-    name = re.sub(r"(?iu)\b(купить|купити|куплю|летн\w*|літн\w*|зимн\w*|зимов\w*|всесезон\w*|шин\w*|shina)\b", " ", name)
+    name = re.sub(r"(?iu)\b(купить|купити|куплю|летн\w*|літн\w*|зимн\w*|зимов\w*|всесезон\w*|шин\w*|шипован\w*|shina)\b", " ", name)
     name = re.sub(r"[^0-9A-Za-zА-Яа-яЁёІіЇїЄєҐґ]+", " ", name)   # всё кроме букв/цифр -> пробел
     name = re.sub(r"\s+", " ", name).strip().lower()
     if len(name) <= 2:
@@ -383,6 +398,12 @@ def _stock_note(status, quantity):
     return f"статус {status}" if status else ""
 
 
+def _studded_by_params(text, start):
+    """Значение «Шип» среди параметров САМОГО товара (только его JSON-объект, без фильтров страницы)."""
+    obj = _balanced_object(text, start, limit=60000) or ""
+    return any(v.strip().lower() in _STUD_VALUES for v in re.findall(r'"name":"([^"]{1,30})"', obj))
+
+
 def _parse_next_catalog(html, w, p, d, origin, season_prefix, results):
     """Каталог Next.js: товары в JSON внутри RSC-потока (self.__next_f.push).
     Кроме цены и ссылки достаёт наличие (stock.quantity / stock.status), старую цену и sku.
@@ -435,6 +456,7 @@ def _parse_next_catalog(html, w, p, d, origin, season_prefix, results):
             "quantity": quantity, "status": status,
             "in_stock": stock_state(status, quantity), "stock_note": _stock_note(status, quantity),
             "labels": [stock["label"]] if stock.get("label") else [],
+            "studded": is_studded(f"{full_name} {url}") or _studded_by_params(text, starts[i]),
             "source": "next", "key": key, "verified": False,
         })
         added += 1
@@ -564,6 +586,7 @@ def _parse_data_ga(soup, w, p, d, origin, results):
             "quantity": stock["quantity"], "status": None,
             "in_stock": stock["in_stock"], "stock_note": stock["note"],
             "labels": labels_from_text(card_text) if len(card_text) <= 1500 else [],
+            "studded": is_studded(f"{full_name} {link} {card_text if len(card_text) <= 1500 else ''}"),
             "source": "data-ga", "key": key, "verified": False,
         })
         found += 1
@@ -669,7 +692,9 @@ def _labels_stats(items):
     c = Counter(lbl for v in items for lbl in v.get("labels", []))
     with_label = sum(1 for v in items if v.get("labels"))
     stats = ", ".join(f"{k} ×{n}" for k, n in c.most_common()) or "нет"
-    return f"С лейблом: {with_label} из {len(items)} ({stats})"
+    studded = [v["full"] for v in items if v.get("studded")]
+    st = f"\nШип: {len(studded)} из {len(items)}" + (f" (напр. {studded[0]})" if studded else "")
+    return f"С лейблом: {with_label} из {len(items)} ({stats})" + st
 
 
 def diagnose(site_key, size, season_prefix=None, session=None):

@@ -73,7 +73,8 @@ def manager_summary(ordered, res):
     """Сводка для менеджера (HTML): что найдено, остатки, артикулы, предупреждения."""
     e = html.escape
     head = (f"<b>{e(res.site_name)}</b> · {e(ordered.tail)} · {SEASON_RU.get(res.season, 'сезон ?')} · "
-            f"бюджет {fmt_price(res.budget)} грн/шт · нужно {res.need_qty} шт")
+            + ("🔩 шип · " if ordered.studded else "")
+            + f"бюджет {fmt_price(res.budget)} грн/шт · нужно {res.need_qty} шт")
     lines = [head, f"Заказ: {e(ordered.display)}"]
     lines.append(f"В каталоге этого размера: {res.total}, в наличии от {res.need_qty} шт: {res.available}")
     if res.ordered_in_stock:

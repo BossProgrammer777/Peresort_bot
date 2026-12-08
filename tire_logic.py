@@ -194,7 +194,7 @@ def extract_article(node):
             return m.group(0)
     text = node.get_text(" ", strip=True)
     if len(text) <= 400:
-        m = re.search(r"(?:артикул|код\s*товара|код)\s*[:№#]?\s*(\d{4,})", text, re.I)
+        m = re.search(r"(?:артикул|код\s*товар[ау]|код)\s*[:№#]?\s*(\d{4,})", text, re.I)
         if m:
             return m.group(1)
     return None
@@ -558,18 +558,23 @@ def flatten_results(results):
 PRODUCT_WINDOW = 3000  # сколько символов текста после заголовка товара смотреть
 
 
+_H1_MARK = "⁣H1END⁣"
+
+
 def _product_page_scope_text(soup):
-    """Текст основной части страницы товара: от заголовка h1 и дальше (без шапки/меню)."""
-    for t in soup(["script", "style", "noscript", "template"]):
+    """Текст основной части страницы товара: сразу ПОСЛЕ элемента h1 (без <head>, шапки и меню).
+    Ищем позицию самого элемента h1, а не его текста: название товара повторяется в <title>
+    («…, купити зимові шини з доставкою»), и поиск по тексту попадал в шапку."""
+    for t in soup(["head", "script", "style", "noscript", "template"]):
         t.decompose()
-    text = re.sub(r"\s+", " ", soup.get_text(" ", strip=True))
     h1 = soup.find("h1")
     if h1 is not None:
-        h1_text = re.sub(r"\s+", " ", h1.get_text(" ", strip=True))
-        pos = text.find(h1_text) if h1_text else -1
-        if pos >= 0:
-            start = pos + len(h1_text)  # сам заголовок пропускаем (бывает «Купить шину …»)
-            return text[start:start + PRODUCT_WINDOW]
+        h1.insert_after(_H1_MARK)
+    text = re.sub(r"\s+", " ", soup.get_text(" ", strip=True))
+    pos = text.find(_H1_MARK)
+    if pos >= 0:
+        start = pos + len(_H1_MARK)  # сам заголовок пропускаем (бывает «Купить шину …»)
+        return text[start:start + PRODUCT_WINDOW].strip()
     return text[:PRODUCT_WINDOW * 2]
 
 
@@ -649,17 +654,22 @@ def diagnose(site_key, size, season_prefix=None, session=None):
             out.append("Текст первой карточки: " + card_text[:400])
         in_card = sum(1 for v in dg_items if v["in_stock"] is not None)
         out.append(f"Наличие найдено в карточке у {in_card} из {len(dg_items)} товаров.")
-        if dg_items:
-            v = dg_items[0]
+        # Страницы товаров: одна, где в карточке нет количества, и одна, где оно есть
+        to_check = []
+        for cond in (lambda v: v["quantity"] is None, lambda v: v["quantity"] is not None):
+            v = next((x for x in dg_items if cond(x)), None)
+            if v is not None:
+                to_check.append(v)
+        for v in to_check:
             phtml = fetch_page(session, v["url"], HEADERS, retries=2)
             if phtml is None:
-                out.append(f"Страница товара не загрузилась: {v['url']}")
-            else:
-                st = parse_product_page(phtml)
-                scope = _product_page_scope_text(BeautifulSoup(phtml, "html.parser"))
-                out.append(f"\nСтраница товара: {v['url']}\n-> в наличии: {st['in_stock']}, "
-                           f"кол-во: {st['quantity']} ({st['note'] or 'нет данных'})")
-                out.append("Текст у заголовка: " + scope[:500])
+                out.append(f"\nСтраница товара не загрузилась: {v['url']}")
+                continue
+            st = parse_product_page(phtml)
+            scope = _product_page_scope_text(BeautifulSoup(phtml, "html.parser"))
+            out.append(f"\nСтраница товара: {v['url']}\n(в карточке: {v['stock_note'] or 'нет данных'})\n"
+                       f"-> в наличии: {st['in_stock']}, кол-во: {st['quantity']} ({st['note'] or 'нет данных'})")
+            out.append("Текст после заголовка: " + scope[:700])
     if not found_dg and not found_next:
         out.append("⚠️ Товары не распознаны. Начало HTML: " + html[:300].replace("\n", " "))
     return "\n".join(out)

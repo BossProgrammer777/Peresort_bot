@@ -299,3 +299,22 @@ def test_client_text_season_from_button():
     txt = texts.client_text(o, "letnyaya", picks)
     assert "Ви замовляли у нас літні шини Michelin Pilot Sport 4 225/45R18 95Y XL," in txt
     assert "4 000 грн/шт" in txt
+
+
+# ---------------------------------------------------------------- по результатам /diag на реальных сайтах
+
+def test_product_page_ignores_title_in_head():
+    """Название товара повторяется в <title> («…, купити зимові шини») — читать надо после <h1>."""
+    html = ("<html><head><title>Зимова шина Foo Bar 255/55R18, купити зимові шини з доставкою</title></head>"
+            "<body><header>В кошику 0 товарів</header><main><h1>Зимова шина Foo Bar 255/55R18</h1>"
+            "<p>4 200 грн</p><p>Немає в наявності</p></main>"
+            "<section>Схожі: <button>Купити</button></section></body></html>")
+    assert tl.parse_product_page(html)["in_stock"] is False
+
+
+def test_article_ukrainian_label():
+    from bs4 import BeautifulSoup
+    card = BeautifulSoup("<div>NOKIAN Snowproof 3P 255/55R18 109V XL Код товару: 34630106 7 351 грн Купити "
+                         "В наявності</div>", "html.parser").div
+    assert tl.extract_article(card) == "34630106"
+    assert tl.parse_stock_text(card.get_text(" "))["in_stock"] is True

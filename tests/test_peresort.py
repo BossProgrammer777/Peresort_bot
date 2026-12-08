@@ -342,3 +342,56 @@ def test_product_page_article():
     html = product_page_html("Foo 255/55R18", "<p>Артикул: 62732150</p><p>Залишок: 2 шт.</p><button>Купити</button>")
     st = tl.parse_product_page(html)
     assert st["article"] == "62732150" and st["quantity"] == 2
+
+
+# ---------------------------------------------------------------- лейблы (склад) — в приоритете
+
+def test_labels_preferred_like_rezina_screenshot(fake_fetch):
+    pages, _ = fake_fetch
+    pages["https://rezina.cc/shiny?"] = next_catalog_html([
+        next_product("zimnyaya-shina-michelin-pilot-alpin-5-suv-255-55r18-109v-xl",
+                     "Зимова шина MICHELIN Pilot Alpin 5 SUV", "255/55R18 109V XL", 8800, 0),
+        next_product("zimnyaya-shina-goodyear-ug-255-55r18", "Зимова шина GOODYEAR UltraGrip Performance Plus",
+                     "255/55R18 109H", 8664, 10),
+        next_product("zimnyaya-shina-continental-ts870p-255-55r18", "Зимова шина CONTINENTAL WinterContact TS870P",
+                     "255/55R18 109V", 9421, 10),
+        next_product("zimnyaya-shina-barum-pn6-255-55r18", "Зимова шина BARUM Polaris North 6",
+                     "255/55R18 109T XL", 10356, 10),
+        next_product("zimnyaya-shina-nokian-snowproof-3p-255-55r18", "Зимова шина Nokian Tyres Snowproof 3P",
+                     "255/55R18 109V XL", 7189, 20, label="Безкоштовна доставка"),
+        next_product("zimnyaya-shina-michelin-la2-255-55r18", "Зимова шина MICHELIN Latitude Alpin 2 (LA2)",
+                     "255/55R18 109V XL N0", 8616, 4, label="Хіт продажу"),
+        # другой размер (на сайте ошибочно в фильтре 255/55R18) — не предлагаем
+        next_product("zimnyaya-shina-bridgestone-dm-v3-225-55r18", "Зимова шина BRIDGESTONE Blizzak DM-V3",
+                     "225/55R18 98T", 8459, 10, label="Спецціна"),
+    ])
+    o = analogs.parse_ordered(ORDER)
+    res = analogs.find_analogs("rezina", o, "zimnyaya", 8800, 4, session=object())
+    models = [p["model"] for p in res.picks]
+    assert models == ["Nokian Tyres Snowproof 3P", "MICHELIN Latitude Alpin 2 (LA2)", "CONTINENTAL WinterContact TS870P"]
+    assert res.picks[0]["labels"] == ["Безкоштовна доставка"]
+    summary = texts.manager_summary(o, res)
+    assert "🏷 Безкоштовна доставка" in summary and "🏷 Хіт продажу" in summary
+    assert "🏷" not in texts.client_text(o, "zimnyaya", res.picks)  # клиенту лейблы не пишем
+
+
+def test_label_without_preference_falls_back_to_price(fake_fetch, monkeypatch):
+    monkeypatch.setattr(analogs, "PREFER_LABELED", False)
+    o = analogs.parse_ordered(ORDER)
+    offers = [_offer("A", 7189), _offer("B", 8664), _offer("C", 9421)]
+    offers[0]["labels"] = ["Хіт продажу"]
+    assert [p["price"] for p in analogs.pick_analogs(offers, 8800, o)] == [7189, 8664, 9421]
+
+
+def test_labels_from_data_ga_card():
+    assert tl.labels_from_text("Спецціна NOKIAN 255/55R18 Код товару: 1 В наявності") == ["Спецціна"]
+    assert tl.labels_from_text("Хіт продажу ... Самовивіз у Києві сьогодні") == ["Хіт продажу", "Самовивіз у Києві сьогодні"]
+    assert tl.labels_from_text("GOFORM W766 В наличии") == []
+
+
+def test_next_stock_label_parsed():
+    html = next_catalog_html([next_product("zimnyaya-shina-x-255-55r18", "Зимова шина X Y", "255/55R18 109V", 5000, 5,
+                                           label="Спецціна")])
+    results = {}
+    tl._parse_next_catalog(html, "255", "55", "18", "https://rezina.cc", "zimnyaya", results)
+    assert tl.flatten_results(results)[0]["labels"] == ["Спецціна"]

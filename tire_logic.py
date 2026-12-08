@@ -246,6 +246,23 @@ def parse_stock_text(text, allow_buy_button=False):
     return min(hits, key=lambda h: (h[0], h[1]))[2]
 
 
+# Лейблы товара («Безкоштовна доставка», «Спецціна», «Хіт продажу», «Самовивіз … сьогодні») —
+# как правило, товар со склада, его предлагаем в первую очередь.
+_LABEL_TEXT_RE = re.compile(r"безкоштовна\s+доставка|бесплатная\s+доставка|спецціна|спеццена|"
+                            r"хіт\s+продажу|хит\s+продаж\w*|самовивіз[^.]{0,40}?сьогодні|"
+                            r"самовывоз[^.]{0,40}?сегодня", re.I)
+
+
+def labels_from_text(text):
+    out = []
+    for m in _LABEL_TEXT_RE.finditer(re.sub(r"\s+", " ", text or "")):
+        t = m.group(0).strip()
+        t = t[0].upper() + t[1:]
+        if t.lower() not in (x.lower() for x in out):
+            out.append(t)
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Next.js (RSC) — разбор JSON
 # ---------------------------------------------------------------------------
@@ -311,12 +328,18 @@ def _parse_stock_obj(block):
         m = re.search(r'"status":\s*"([^"]+)"', src)
         if m:
             data["status"] = m.group(1)
+        m = re.search(r'"label":\{[^{}]*?"name":"([^"]+)"', src)
+        if m:
+            data["label"] = {"name": m.group(1)}
     status = data.get("status")
+    label = data.get("label")
+    label = label.get("name") if isinstance(label, dict) else None
     return {
         "price": _to_int(data.get("price")),
         "price_old": _to_int(data.get("priceOld")),
         "quantity": _to_int(data.get("quantity")),
         "status": status if isinstance(status, str) else None,
+        "label": label if isinstance(label, str) and label.strip() else None,
     }
 
 
@@ -383,6 +406,7 @@ def _parse_next_catalog(html, w, p, d, origin, season_prefix, results):
             "speed": speed_index_from_name(full_name),
             "quantity": quantity, "status": status,
             "in_stock": stock_state(status, quantity), "stock_note": _stock_note(status, quantity),
+            "labels": [stock["label"]] if stock.get("label") else [],
             "source": "next", "key": key, "verified": False,
         })
         added += 1
@@ -511,6 +535,7 @@ def _parse_data_ga(soup, w, p, d, origin, results):
             "speed": speed_index_from_name(full_name),
             "quantity": stock["quantity"], "status": None,
             "in_stock": stock["in_stock"], "stock_note": stock["note"],
+            "labels": labels_from_text(card_text) if len(card_text) <= 1500 else [],
             "source": "data-ga", "key": key, "verified": False,
         })
         found += 1
@@ -611,6 +636,14 @@ def check_product_page(url, session=None):
 # Диагностика площадки (команда /diag) — для проверки на Railway
 # ---------------------------------------------------------------------------
 
+def _labels_stats(items):
+    from collections import Counter
+    c = Counter(lbl for v in items for lbl in v.get("labels", []))
+    with_label = sum(1 for v in items if v.get("labels"))
+    stats = ", ".join(f"{k} ×{n}" for k, n in c.most_common()) or "нет"
+    return f"С лейблом: {with_label} из {len(items)} ({stats})"
+
+
 def diagnose(site_key, size, season_prefix=None, session=None):
     """Отчёт о том, что парсер видит на площадке: движок, товары, наличие, sku, карточки data-ga."""
     from bs4 import BeautifulSoup
@@ -639,18 +672,31 @@ def diagnose(site_key, size, season_prefix=None, session=None):
         out.append("\n— Next.js, первые товары —")
         for v in flatten_results(res_next)[:5]:
             out.append(f"• {v['full']} | цена {v['price']} (стар. {v['price_old']}) | qty={v['quantity']} "
-                       f"status={v['status']} -> в наличии: {v['in_stock']} | sku={v['article']}\n  {v['url']}")
+                       f"status={v['status']} -> в наличии: {v['in_stock']} | sku={v['article']} | "
+                       f"лейбл: {', '.join(v['labels']) or '—'}\n  {v['url']}")
+        out.append(_labels_stats(flatten_results(res_next)))
         text = _unescape_rsc(html)
         m = re.search(r'"stock":\{', text)
         if m:
             out.append("Сырой stock первого товара: " + (_balanced_object(text, m.end() - 1) or "?")[:300])
+        # Поля, похожие на лейблы/бейджи, во всех товарах страницы (если «Хіт продажу» лежит не в stock.label)
+        keys = {}
+        for km in re.finditer(r'"(\w*(?:label|badge|sticker|hit|promo|tag|mark)\w*)":("[^"]{0,40}"|\{[^{}]{0,120}\}|\[[^\]]{0,120}\]|true|[\d.]+)',
+                              text, re.I):
+            k, val = km.group(1), km.group(2)
+            if val not in ("null", '""', "[]", "{}", "false", "0") and len(keys.setdefault(k, [])) < 3 and val not in keys[k]:
+                keys[k].append(val)
+        if keys:
+            out.append("Поля-лейблы в JSON: " + "; ".join(f"{k}={' | '.join(v)}" for k, v in list(keys.items())[:12]))
 
     if found_dg:
         out.append("\n— data-ga, первые карточки —")
         dg_items = flatten_results(res_dg)
         for v in dg_items[:5]:
             out.append(f"• {v['full']} | цена {v['price']} | арт. {v['article']} | "
-                       f"наличие в карточке: {v['in_stock']} ({v['stock_note'] or 'нет данных'})\n  {v['url']}")
+                       f"наличие в карточке: {v['in_stock']} ({v['stock_note'] or 'нет данных'}) | "
+                       f"лейбл: {', '.join(v['labels']) or '—'}\n  {v['url']}")
+        out.append(_labels_stats(dg_items))
         # Фрагмент текста первой карточки — видно, есть ли там «Остаток»
         first = soup.find(attrs={"data-ga": True})
         if first is not None:

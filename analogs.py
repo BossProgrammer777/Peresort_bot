@@ -20,6 +20,7 @@ CHEAPER_STEPS = (0.15, 0.25, 0.35)    # «чуть дешевле»: до −15%
 PRICIER_STEPS = (0.10, 0.15, 0.20)    # «чуть дороже»:  до +10%, если пусто — до +15%, затем до +20%
 MAX_ANALOGS = 3
 MAX_PAGE_CHECKS = 6                   # сколько страниц товара можно открыть для проверки наличия
+PREFER_LABELED = True                 # товары с лейблом (склад) — в первую очередь, остальные — добор
 
 SEASONS = ("letnyaya", "zimnyaya", "vsesezonnaya")
 
@@ -133,17 +134,18 @@ def price_group(price, budget):
     return "same"
 
 
-def pick_analogs(offers, budget, ordered, max_count=MAX_ANALOGS):
-    """Выбирает до max_count аналогов (разные модели): ≈ та же цена, чуть дешевле, чуть дороже.
-    offers — уже отфильтрованные (в наличии, нужный размер/сезон, без заказанной модели)."""
+def _fill(picks, used, offers, budget, ordered, max_count):
+    """Добавляет в picks варианты из offers: сначала недостающие ценовые группы
+    (≈ та же цена, чуть дешевле, чуть дороже — с расширением диапазона), потом ближайшие к B."""
     B = budget
     same_lo, same_hi = B * (1 - SAME_PRICE_BAND), B * (1 + SAME_PRICE_BAND)
-    used, picks = set(), []
 
     def rank(o):
         return (_type_penalty(o, ordered), abs(o["price"] - B), o["price"])
 
     def take(cands):
+        if len(picks) >= max_count:
+            return False
         for o in sorted(cands, key=rank):
             if o["key"] in used:
                 continue
@@ -152,19 +154,33 @@ def pick_analogs(offers, budget, ordered, max_count=MAX_ANALOGS):
             return True
         return False
 
-    take([o for o in offers if same_lo <= o["price"] <= same_hi])
-    for lim in CHEAPER_STEPS:
-        if take([o for o in offers if B * (1 - lim) <= o["price"] < same_lo]):
-            break
-    for lim in PRICIER_STEPS:
-        if take([o for o in offers if same_hi < o["price"] <= B * (1 + lim)]):
-            break
+    covered = {price_group(p["price"], B) for p in picks}
+    if "same" not in covered:
+        take([o for o in offers if same_lo <= o["price"] <= same_hi])
+    if "cheaper" not in covered:
+        for lim in CHEAPER_STEPS:
+            if take([o for o in offers if B * (1 - lim) <= o["price"] < same_lo]):
+                break
+    if "pricier" not in covered:
+        for lim in PRICIER_STEPS:
+            if take([o for o in offers if same_hi < o["price"] <= B * (1 + lim)]):
+                break
     # Добор, если какой-то группы нет: ближайшие к B из самого широкого диапазона
     lo, hi = B * (1 - CHEAPER_STEPS[-1]), B * (1 + PRICIER_STEPS[-1])
     rest = [o for o in offers if lo <= o["price"] <= hi]
-    while len(picks) < max_count and take(rest):
+    while take(rest):
         pass
-    picks = picks[:max_count]
+
+
+def pick_analogs(offers, budget, ordered, max_count=MAX_ANALOGS):
+    """Выбирает до max_count аналогов (разные модели) в диапазоне цен вокруг B.
+    Сначала — только товары с лейблом (склад), по ценовой схеме; если их не хватает —
+    добор обычными товарами по той же схеме.
+    offers — уже отфильтрованные (в наличии, нужный размер/сезон, без заказанной модели)."""
+    used, picks = set(), []
+    if PREFER_LABELED:
+        _fill(picks, used, [o for o in offers if o.get("labels")], budget, ordered, max_count)
+    _fill(picks, used, offers, budget, ordered, max_count)
     picks.sort(key=lambda o: o["price"])
     return picks
 

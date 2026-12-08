@@ -86,6 +86,7 @@ def manager_summary(ordered, res):
         for i, o in enumerate(res.picks, 1):
             stock = o.get("stock_note") or ("в наличии" if o.get("in_stock") else "")
             art = f" · арт. {e(str(o['article']))}" if o.get("article") else ""
+            art += f" · 🏷 {e(', '.join(o['labels']))}" if o.get("labels") else ""
             lines.append(f"{i}. {_GROUP_LABEL[price_group(o['price'], res.budget)]} ({_pct(o['price'], res.budget)}) — "
                          f"{e(o['full'])} — <b>{fmt_price(o['price'])} грн</b> · {e(stock)}{art}")
     if len(res.picks) < 2:

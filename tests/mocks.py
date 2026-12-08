@@ -2,14 +2,15 @@
 import json
 
 
-def next_product(slug, model, size_name, price, quantity, status="ACTIVE", sku="100001", price_old=None):
+def next_product(slug, model, size_name, price, quantity, status="ACTIVE", sku="100001", price_old=None, label=None):
     return {
         "urlRelative": slug,
         "parameterValues": [{"id": 1, "name": size_name.split()[0]}, {"id": 2, "name": size_name}],
         "productModel": {"id": 7, "name": model},
         "sku": sku,
         "stock": {"price": price, "priceOld": price_old or price + 300, "quantity": quantity,
-                  "status": status, "warehouse": {"id": 3, "city": "Київ"}},
+                  "status": status, "label": {"id": 9, "name": label} if label else None,
+                  "warehouse": {"id": 3, "city": "Київ"}},
     }
 
 

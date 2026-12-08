@@ -182,8 +182,10 @@ def _eligible(o, need_qty):
 
 
 def _needs_check(o):
-    """Наличие или количество не подтверждены — откроем страницу товара."""
-    return not o.get("verified") and (o.get("in_stock") is None or o.get("quantity") is None)
+    """В карточке нет данных о наличии — откроем страницу товара.
+    «В наличии» без числа страницу не открывает: по /diag на реальных сайтах страница товара
+    показывает то же, что карточка (точный остаток сайты пишут, только когда его мало: «Остаток: 2 шт»)."""
+    return not o.get("verified") and o.get("in_stock") is None
 
 
 @dataclass
@@ -245,6 +247,8 @@ def find_analogs(site_key, ordered, season, budget, need_qty, session=None):
                     o["quantity"] = st["quantity"]
                 if st["note"]:
                     o["stock_note"] = st["note"]
+                if st.get("article") and not o.get("article"):
+                    o["article"] = st["article"]
     res.page_checks = checks
     res.picks = picks
     res.available = sum(1 for o in candidates if _eligible(o, need_qty) and o.get("in_stock"))

@@ -318,3 +318,27 @@ def test_article_ukrainian_label():
                          "В наявності</div>", "html.parser").div
     assert tl.extract_article(card) == "34630106"
     assert tl.parse_stock_text(card.get_text(" "))["in_stock"] is True
+
+
+def test_data_ga_in_stock_without_qty_skips_product_page(fake_fetch):
+    """«В наличии» без числа в карточке — достаточно, страницу товара не открываем."""
+    pages, calls = fake_fetch
+    cat = "https://faynaguma.com.ua/uk/shiny?shirina_shina=255&profil=55&diametr_shina=r18&season=zimnie"
+    pages[cat] = dg_catalog_html([
+        dg_card("/uk/zimnyaya-shina-goform-w766-255-55r18-109t", "GOFORM W766 SUV 255/55R18 109T", 4100,
+                "<span>Код товару: 64313054</span><span>В наявності</span>"),
+        dg_card("/uk/zimnyaya-shina-sunwide-sunwin-255-55r18-109t", "SUNWIDE Sunwin SUV 255/55R18 109T", 4200,
+                "<span>Залишок: 2 шт.</span>"),
+    ])
+    o = analogs.parse_ordered(ORDER)
+    res = analogs.find_analogs("faynaguma", o, "zimnyaya", 4250, 4, session=object())
+    assert [p["model"] for p in res.picks] == ["GOFORM W766 SUV"]
+    assert res.picks[0]["url"] == "https://faynaguma.com.ua/uk/zimnyaya-shina-goform-w766-255-55r18-109t"
+    assert res.page_checks == 0
+    assert all("/shiny?" in c for c in calls)
+
+
+def test_product_page_article():
+    html = product_page_html("Foo 255/55R18", "<p>Артикул: 62732150</p><p>Залишок: 2 шт.</p><button>Купити</button>")
+    st = tl.parse_product_page(html)
+    assert st["article"] == "62732150" and st["quantity"] == 2

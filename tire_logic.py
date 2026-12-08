@@ -235,7 +235,7 @@ def parse_stock_text(text, allow_buy_button=False):
         hits.append((m.start(), 1, {"in_stock": False, "quantity": 0, "note": m.group(0).lower()}))
     m = _IN_RE.search(text)
     if m:
-        hits.append((m.start(), 2, {"in_stock": True, "quantity": None, "note": "в наличии (кол-во не указано)"}))
+        hits.append((m.start(), 2, {"in_stock": True, "quantity": None, "note": "в наличии (точное кол-во сайт не пишет)"}))
     if allow_buy_button:
         m = _BUY_RE.search(text)
         if m:
@@ -589,7 +589,11 @@ def parse_product_page(html):
                 q, s = st.get("quantity"), st.get("status")
                 return {"in_stock": stock_state(s, q), "quantity": q, "note": _stock_note(s, q)}
     from bs4 import BeautifulSoup
-    return parse_stock_text(_product_page_scope_text(BeautifulSoup(html, "html.parser")), allow_buy_button=True)
+    scope = _product_page_scope_text(BeautifulSoup(html, "html.parser"))
+    res = parse_stock_text(scope, allow_buy_button=True)
+    m = re.search(r"(?:артикул|код\s*товар[ау])\s*[:№#]?\s*(\d{4,})", scope, re.I)
+    res["article"] = m.group(1) if m else None
+    return res
 
 
 def check_product_page(url, session=None):

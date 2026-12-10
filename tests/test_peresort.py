@@ -220,6 +220,7 @@ def test_find_analogs_next(fake_fetch):
     # B (2 шт < 4) и E (INACTIVE) и заказанная модель — отброшены
     assert [p["model"] for p in res.picks] == ["Brand A SUV", "Brand C SUV", "Brand D SUV"]
     assert res.page_checks == 0
+    assert not res.out_of_range
     txt = texts.client_text(o, "zimnyaya", res.picks)
     assert txt.startswith("Добрий день! Ви замовляли у нас зимові шини MICHELIN Pilot Alpin 5 SUV 255/55R18 109V XL, "
                           "але, на жаль, їх зараз немає в наявності 😔")
@@ -613,3 +614,60 @@ def test_commercial_falls_back_to_plain_catalog(fake_fetch):
     assert not res.fetch_failed
     assert any("diametr_shina=r16c&" in c for c in calls) and any("diametr_shina=r16&" in c for c in calls)
     assert sorted(p["model"] for p in res.picks) == ["MICHELIN Agilis Alpin", "Nokian Tyres WR C3"]
+
+
+# ---------------------------------------------------------------- в диапазоне цен пусто — ближайшие вне бюджета
+
+def _westlake_catalog():
+    return next_catalog_html([
+        next_product("vsesezonnaya-shina-westlake-sl369-235-70r15-103s", "Всесезонна шина WESTLAKE SL369",
+                     "235/70R15 103S", 4195, 0),
+        next_product("vsesezonnaya-shina-triangle-tr292-235-70r15-103t", "Всесезонна шина TRIANGLE TR292",
+                     "235/70R15 103T", 5194, 4, sku="300101"),
+        next_product("vsesezonnaya-shina-kumho-solus-ha31-235-70r15", "Всесезонна шина KUMHO Solus HA31",
+                     "235/70R15 103T", 6500, 8, sku="300102"),
+        next_product("vsesezonnaya-shina-kumho-solus-ha31-235-70r15-xl", "Всесезонна шина KUMHO Solus HA31",
+                     "235/70R15 107T XL", 6700, 8, sku="300103"),  # та же модель — второй раз не берём
+        next_product("vsesezonnaya-shina-sailun-atrezzo-235-70r15", "Всесезонна шина SAILUN Atrezzo 4Seasons",
+                     "235/70R15 103T", 2500, 10, sku="300104"),
+        next_product("vsesezonnaya-shina-cheap-235-70r15", "Всесезонна шина Cheap Brand",
+                     "235/70R15 103T", 2000, 2, sku="300105"),  # мало штук
+        next_product("vsesezonnaya-shina-bridgestone-rft-235-70r15", "Всесезонна шина BRIDGESTONE Turanza RFT",
+                     "235/70R15 103T", 4200, 10, sku="300106"),  # Run Flat — строго нельзя
+    ])
+
+
+def test_pick_nearest_distinct_models_sorted():
+    o = analogs.parse_ordered(ORDER)
+    offers = [_offer("A", 6000), _offer("A", 6100), _offer("B", 2000), _offer("C", 7000), _offer("D", 9000)]
+    picks = analogs.pick_nearest(offers, 4250, o)
+    assert [p["price"] for p in picks] == [2000, 6000, 7000]
+    assert analogs.pick_analogs(offers, 4250, o) == []
+
+
+def test_nothing_in_budget_offers_nearest_out_of_range(fake_fetch):
+    """Скриншот: WESTLAKE SL369 235/70R15, бюджет 4195 — бот не предложил ничего,
+    хотя TRIANGLE TR292 за 5194 (+24%) есть в наличии. Теперь — ближайшие с пометкой «вне бюджета»."""
+    pages, _ = fake_fetch
+    pages["https://rezina.cc/shiny?shirina_shina=235&profil=70&diametr_shina=r15"] = _westlake_catalog()
+    o = analogs.parse_ordered("Всесезонная шина WESTLAKE SL369 235/70R15 103S")
+    assert o.season == "vsesezonnaya"
+    res = analogs.find_analogs("rezina", o, "vsesezonnaya", 4195, 4, session=object())
+    assert res.out_of_range
+    assert [p["model"] for p in res.picks] == ["SAILUN Atrezzo 4Seasons", "TRIANGLE TR292", "KUMHO Solus HA31"]
+    assert not any(analogs.is_run_flat_offer(p) for p in res.picks)
+    summary = texts.manager_summary(o, res)
+    assert "аналогов нет" in summary and "ВНЕ бюджета" in summary
+    assert "⚠️ вне бюджета (+24%)" in summary and "⚠️ вне бюджета (−40%)" in summary
+    txt = texts.client_text(o, "vsesezonnaya", res.picks)
+    assert "всесезонні шини WESTLAKE SL369 235/70R15 103S" in txt
+    assert "TRIANGLE TR292 235/70R15 103T — 5 194 грн/шт" in txt
+
+
+def test_nothing_in_budget_fallback_can_be_disabled(fake_fetch, monkeypatch):
+    pages, _ = fake_fetch
+    pages["https://rezina.cc/shiny?shirina_shina=235&profil=70&diametr_shina=r15"] = _westlake_catalog()
+    monkeypatch.setattr(analogs, "FALLBACK_NEAREST", False)
+    o = analogs.parse_ordered("Всесезонная шина WESTLAKE SL369 235/70R15 103S")
+    res = analogs.find_analogs("rezina", o, "vsesezonnaya", 4195, 4, session=object())
+    assert res.picks == [] and not res.out_of_range

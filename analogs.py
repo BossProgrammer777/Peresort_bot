@@ -6,6 +6,9 @@
   3) «чуть дороже»          — выше, чем B + SAME_PRICE_BAND, но не дороже B + PRICIER_STEPS[i].
 Если в узком диапазоне пусто — берём следующий шаг (шире). Если какой-то группы нет совсем,
 добираем до MAX_ANALOGS ближайшими к B из самого широкого диапазона.
+Если в диапазоне вообще ничего нет (FALLBACK_NEAREST) — предлагаем ближайшие по цене шины
+в наличии вне бюджета, с пометкой для менеджера. Строгие фильтры (размер, сезон, наличие,
+Run Flat, шип, C) при этом не ослабляются.
 При прочих равных: сначала тот же тип (Run Flat к Run Flat, SUV к SUV), потом ближе к B.
 """
 import logging
@@ -21,6 +24,7 @@ PRICIER_STEPS = (0.10, 0.15, 0.20)    # «чуть дороже»:  до +10%, �
 MAX_ANALOGS = 3
 MAX_PAGE_CHECKS = 6                   # сколько страниц товара можно открыть для проверки наличия
 PREFER_LABELED = True                 # товары с лейблом (склад) — в первую очередь, остальные — добор
+FALLBACK_NEAREST = True               # в диапазоне пусто — ближайшие по цене вне бюджета (с пометкой)
 
 SEASONS = ("letnyaya", "zimnyaya", "vsesezonnaya")
 
@@ -193,6 +197,22 @@ def pick_analogs(offers, budget, ordered, max_count=MAX_ANALOGS):
     return picks
 
 
+def pick_nearest(offers, budget, ordered, max_count=MAX_ANALOGS):
+    """Запасной вариант, когда в диапазоне цен ничего нет: ближайшие к B по цене
+    (по одной на модель), склад с лейблом — при равной близости раньше."""
+    used, picks = set(), []
+    for o in sorted(offers, key=lambda o: (abs(o["price"] - budget), _type_penalty(o, ordered),
+                                           not o.get("labels"), o["price"])):
+        if len(picks) >= max_count:
+            break
+        if o["key"] in used:
+            continue
+        used.add(o["key"])
+        picks.append(o)
+    picks.sort(key=lambda o: o["price"])
+    return picks
+
+
 def _eligible(o, need_qty):
     if not o.get("price"):
         return False
@@ -226,6 +246,7 @@ class PickResult:
     picks: list = None
     ordered_in_stock: dict = None  # заказанная модель есть в наличии (если нашлась в каталоге)
     page_checks: int = 0
+    out_of_range: bool = False     # в диапазоне цен пусто — picks это ближайшие вне бюджета
 
 
 def find_analogs(site_key, ordered, season, budget, need_qty, session=None):
@@ -269,6 +290,9 @@ def find_analogs(site_key, ordered, season, budget, need_qty, session=None):
     while True:
         pool = [o for o in candidates if _eligible(o, need_qty)]
         picks = pick_analogs(pool, budget, ordered)
+        out_of_range = not picks and FALLBACK_NEAREST
+        if out_of_range:
+            picks = pick_nearest(pool, budget, ordered)
         todo = [o for o in picks if _needs_check(o)]
         if not todo:
             break
@@ -290,7 +314,9 @@ def find_analogs(site_key, ordered, season, budget, need_qty, session=None):
                     o["article"] = st["article"]
     res.page_checks = checks
     res.picks = picks
+    res.out_of_range = bool(out_of_range and picks)
     res.available = sum(1 for o in candidates if _eligible(o, need_qty) and o.get("in_stock"))
     logging.info(f"[analogs] {site_key} {ordered.display} B={budget} qty={need_qty}: "
-                 f"всего {res.total}, подходит {res.available}, выбрано {len(picks)}, проверок {checks}")
+                 f"всего {res.total}, подходит {res.available}, выбрано {len(picks)}, проверок {checks}"
+                 f"{', вне бюджета' if res.out_of_range else ''}")
     return res
